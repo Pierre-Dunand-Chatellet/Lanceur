@@ -1,8 +1,4 @@
 #!/bin/sh
-# Ouvre Lanceur sur l'écran virtuel, vérifie qu'il tourne, puis fait comme un utilisateur (vraie souris et vrai clavier
-# simulés par xdotool) : clic sur l'onglet Profil, clic sur Tout, frappe « ka » dans la recherche. Une capture à chaque étape.
-# usage : capture_linux.sh <préfixe>   (écrit <préfixe>-steam.png, <préfixe>-profil.png, <préfixe>-recherche.png)
-# un gestionnaire de fenêtres minimal : sans lui, la fenêtre n'a jamais le clavier
 openbox > /dev/null 2>&1 &
 sleep 2
 ./target/release/lanceur > "$RUNNER_TEMP/lanceur.log" 2>&1 &

@@ -1,5 +1,4 @@
 #!/bin/sh
-# Ouvre Lanceur.app, vérifie qu'il tourne, garde une capture de l'écran. usage : capture_macos.sh <sortie.png>
 Lanceur.app/Contents/MacOS/lanceur > "$RUNNER_TEMP/lanceur.log" 2>&1 &
 pid=$!
 sleep 12

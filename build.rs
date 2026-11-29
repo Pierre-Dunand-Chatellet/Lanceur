@@ -1,4 +1,3 @@
-// Intègre l'icône dans Lanceur.exe (icône de l'explorateur, de la barre des tâches, des raccourcis). Windows seulement.
 fn main() {
     println!("cargo:rerun-if-changed=assets/icon.ico");
     #[cfg(windows)]

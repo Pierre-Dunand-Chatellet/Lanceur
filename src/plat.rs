@@ -1,5 +1,3 @@
-//! Tout ce qui change d'un système à l'autre : dossiers de l'appli, où se trouve Steam, lancer un programme ou une adresse,
-//! boîte de choix de fichier, fuseau horaire. Le reste du programme (lecture des fichiers de Steam, interface) est le même partout.
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -16,7 +14,6 @@ pub const OS: &str = if cfg!(windows) {
     "Linux"
 };
 
-/// Ce qu'on peut ajouter à la main (texte du bouton « Ajouter un jeu »).
 pub const PROGRAMME: &str = if cfg!(windows) {
     "Un .exe ou un raccourci"
 } else if cfg!(target_os = "macos") {
@@ -24,7 +21,6 @@ pub const PROGRAMME: &str = if cfg!(windows) {
 } else {
     "Un programme ou un raccourci .desktop"
 };
-/// Phrase du Profil sur ce que Lanceur trouve sans aide (hors Steam et Epic), vide si rien.
 pub const TROUVES_SEULS: &str = if cfg!(windows) {
     "Roblox et Minecraft sont trouvés tout seuls."
 } else if cfg!(target_os = "macos") {
@@ -33,7 +29,6 @@ pub const TROUVES_SEULS: &str = if cfg!(windows) {
     ""
 };
 
-/// Commande sans fenêtre de console (Windows seulement : ailleurs, rien à faire).
 pub fn quiet(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
@@ -59,7 +54,6 @@ pub fn home() -> PathBuf {
     var_dir(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap_or_default()
 }
 
-/// Réglages (state.json) : %APPDATA%\Lanceur, ~/Library/Application Support/Lanceur ou ~/.config/Lanceur.
 pub fn config_dir() -> PathBuf {
     if cfg!(windows) {
         var_dir("APPDATA").unwrap_or_default().join("Lanceur")
@@ -70,7 +64,6 @@ pub fn config_dir() -> PathBuf {
     }
 }
 
-/// Pochettes téléchargées et listes en cache : %LOCALAPPDATA%\Lanceur, ~/Library/Caches/Lanceur ou ~/.cache/Lanceur.
 pub fn cache_dir() -> PathBuf {
     if cfg!(windows) {
         var_dir("LOCALAPPDATA").unwrap_or_default().join("Lanceur")
@@ -81,7 +74,6 @@ pub fn cache_dir() -> PathBuf {
     }
 }
 
-/// Chemin écrit comme le système le veut (Windows : le registre donne `c:/program files/steam`, l'Explorateur veut des antislashs).
 pub fn native_path(p: &Path) -> PathBuf {
     if cfg!(windows) {
         PathBuf::from(p.to_string_lossy().replace('/', "\\"))
@@ -90,7 +82,6 @@ pub fn native_path(p: &Path) -> PathBuf {
     }
 }
 
-/// Clé de comparaison de deux chemins (même dossier écrit de deux façons).
 pub fn path_key(p: &Path) -> String {
     let s = p.to_string_lossy();
     if cfg!(windows) {
@@ -100,7 +91,6 @@ pub fn path_key(p: &Path) -> String {
     }
 }
 
-/// Dossier de Steam : celui du registre (Windows), ou le premier emplacement habituel qui existe.
 pub fn steam_default() -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -119,7 +109,6 @@ pub fn steam_default() -> Option<PathBuf> {
         let candidats: Vec<PathBuf> = if cfg!(target_os = "macos") {
             vec![h.join("Library/Application Support/Steam")]
         } else {
-            // ~/.steam/steam est un lien vers le vrai dossier ; Flatpak et Snap ont chacun le leur
             vec![
                 h.join(".steam/steam"),
                 h.join(".local/share/Steam"),
@@ -131,8 +120,6 @@ pub fn steam_default() -> Option<PathBuf> {
     }
 }
 
-/// Où le lanceur Epic range ses données (manifestes, catalogue) : les emplacements à essayer, dans l'ordre.
-/// Windows : ProgramData. Mac : emplacements relevés dans des forums, non vérifiés ici. Linux : Epic n'y a pas de lanceur.
 pub fn epic_candidates() -> Vec<PathBuf> {
     if cfg!(windows) {
         let pd = var_dir("ProgramData").unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
@@ -145,7 +132,6 @@ pub fn epic_candidates() -> Vec<PathBuf> {
     }
 }
 
-/// Décalage de l'heure locale par rapport à UTC, en secondes (pour « hier » / « aujourd'hui »).
 pub fn local_offset() -> i64 {
     #[cfg(windows)]
     {
@@ -164,7 +150,6 @@ pub fn local_offset() -> i64 {
             fn GetTimeZoneInformation(tzi: *mut Tzi) -> u32;
         }
         let mut t = std::mem::MaybeUninit::<Tzi>::zeroed();
-        // SAFETY : la structure a la disposition de TIME_ZONE_INFORMATION (172 octets) ; Windows la remplit, et tout-à-zéro est valide.
         let (r, t) = unsafe { (GetTimeZoneInformation(t.as_mut_ptr()), t.assume_init()) };
         let saison = match r {
             1 => t.std_bias,
@@ -176,7 +161,6 @@ pub fn local_offset() -> i64 {
     #[cfg(not(windows))]
     {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as libc::time_t).unwrap_or(0);
-        // SAFETY : `tm` est une structure C de nombres entiers, valide une fois remplie à zéro ; localtime_r écrit dedans sans garder de pointeur.
         unsafe {
             let mut tm: libc::tm = std::mem::zeroed();
             if libc::localtime_r(&now, &mut tm).is_null() {
@@ -187,7 +171,6 @@ pub fn local_offset() -> i64 {
     }
 }
 
-/// Ouvre une adresse (steam://…), un dossier, un document ou un programme avec ce que le système prévoit.
 pub fn open(target: &str) {
     #[cfg(windows)]
     {
@@ -205,7 +188,6 @@ pub fn open(target: &str) {
                 return;
             }
         } else if !target.contains("://") && p.is_file() && is_executable(p) {
-            // un programme ajouté à la main : on le lance directement, depuis son dossier
             let mut c = Command::new(p);
             if let Some(d) = p.parent() {
                 c.current_dir(d);
@@ -223,8 +205,6 @@ fn is_executable(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
 }
 
-/// Boîte « Ouvrir » du système : `images` = pochette (jpg, png), sinon un programme. Renvoie le chemin choisi.
-/// Windows : boîte de PowerShell. Mac : osascript. Linux : zenity ou kdialog (à installer si absents).
 pub fn choose_file(images: bool) -> Result<Option<String>, String> {
     #[cfg(windows)]
     {
@@ -245,7 +225,7 @@ pub fn choose_file(images: bool) -> Result<Option<String>, String> {
             "POSIX path of (choose file with prompt \"Choisis une application ou un programme\")"
         };
         let out = Command::new("osascript").args(["-e", script]).output().map_err(|e| e.to_string())?;
-        Ok(texte(&out.stdout)) // annulé : osascript sort avec une erreur et rien sur la sortie
+        Ok(texte(&out.stdout))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
@@ -266,16 +246,13 @@ fn texte(octets: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(octets).trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// Roblox et Minecraft, quand ils sont installés de la façon habituelle : (identifiant, nom, ce qu'il faut ouvrir pour les lancer).
 pub fn autres_jeux() -> Vec<(&'static str, &'static str, String)> {
     #[cfg(windows)]
     {
         const MINECRAFT: &str = "Microsoft.4297127D64EC6_8wekyb3d8bbwe";
         let local = var_dir("LOCALAPPDATA").unwrap_or_default();
         let mut v = vec![];
-        // Roblox : un dossier par version, on prend la plus récente
         let roblox = std::fs::read_dir(local.join("Roblox/Versions")).into_iter().flatten().flatten().map(|e| e.path().join("RobloxPlayerBeta.exe")).filter(|p| p.exists());
-        // antislashs partout : avec un « / » dans le chemin, l'Explorateur ouvrait Documents au lieu de lancer Roblox
         if let Some(exe) = roblox.max_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok()).map(|p| native_path(&p)) {
             v.push(("other:roblox", "Roblox", exe.to_string_lossy().into_owned()));
         }

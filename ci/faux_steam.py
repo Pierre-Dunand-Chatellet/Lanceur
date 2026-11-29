@@ -1,15 +1,11 @@
-"""Fabrique un faux dossier Steam (jeux installés et à installer, compte, temps de jeu, pochettes dessinées) pour essayer
-Lanceur sans Steam, sur Linux ou Mac. Aucun vrai jeu : des noms et des pochettes inventés.
-usage : python3 faux_steam.py <dossier_steam>"""
 import pathlib, struct, sys, time
 
 racine = pathlib.Path(sys.argv[1])
-# (appid, nom, minutes de jeu, il y a combien de jours, installé ?) : appid très hauts, aucun ne correspond à un vrai jeu
 JEUX = [(99000001, "Course de Karts", 5400, 1, True), (99000002, "Les Tours Sombres", 2100, 6, True), (99000003, "Pixel Farm", 640, 12, True),
         (99000004, "Mini Golf Galaxie", 95, 30, True), (99000005, "Bataille des Plaines", 12300, 2, True), (99000006, "Escape Lab", 0, 0, True),
         (99000007, "Jungle Runner", 780, 45, True), (99000008, "Station Orbitale", 3300, 8, True),
         (99000009, "Rivages Perdus", 0, 0, False), (99000010, "Forge Mécanique", 0, 0, False), (99000011, "Les Nuits de Brume", 0, 0, False)]
-COMPTE = 1833512308  # identifiant de compte inventé ; le SteamID64 s'en déduit
+COMPTE = 1833512308
 STEAMID = str(COMPTE + 76_561_197_960_265_728)
 
 for d in ("steamapps/common", "config", f"userdata/{COMPTE}/config", "appcache/librarycache"):
@@ -33,14 +29,13 @@ for appid, nom, minutes, jours, installe in JEUX:
 (racine / f"userdata/{COMPTE}/config/localconfig.vdf").write_text(
     '"UserLocalConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n\t\t\t\t"apps"\n\t\t\t\t{\n%s\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n' % apps, encoding="utf-8")
 
-# --- bibliothèque complète (format binaire de Steam : appinfo.vdf et packageinfo.vdf) : jeux installés ET à installer ---
 CLES = ["common", "type", "name"]
 corps_apps, corps = [], b""
 for appid, nom, *_ in JEUX:
-    kv = bytes([0]) + struct.pack("<I", 0)                              # bloc « common »
-    kv += bytes([1]) + struct.pack("<I", 1) + b"game\0"                 # type = game
-    kv += bytes([1]) + struct.pack("<I", 2) + nom.encode() + b"\0"      # name
-    kv += bytes([8]) + bytes([8])                                       # fin de « common », fin de la racine
+    kv = bytes([0]) + struct.pack("<I", 0)
+    kv += bytes([1]) + struct.pack("<I", 1) + b"game\0"
+    kv += bytes([1]) + struct.pack("<I", 2) + nom.encode() + b"\0"
+    kv += bytes([8]) + bytes([8])
     data = bytes(60) + kv
     corps += struct.pack("<II", appid, len(data)) + data
 corps += struct.pack("<I", 0)
@@ -49,10 +44,9 @@ table = struct.pack("<I", len(CLES)) + b"".join(c.encode() + b"\0" for c in CLES
 (racine / "appcache/appinfo.vdf").write_bytes(struct.pack("<IIQ", 0x0756_4429, 1, 16 + len(corps)) + corps + table)
 
 licences = b"".join(bytes([2]) + str(i).encode() + b"\0" + struct.pack("<I", appid) for i, (appid, *_r) in enumerate(JEUX))
-kv = bytes([0]) + b"1\0" + bytes([0]) + b"appids\0" + licences + bytes([8, 8, 8])  # licence n° 1 -> liste des appids
+kv = bytes([0]) + b"1\0" + bytes([0]) + b"appids\0" + licences + bytes([8, 8, 8])
 (racine / "appcache/packageinfo.vdf").write_bytes(bytes(8) + struct.pack("<I", 1) + bytes(32) + kv + struct.pack("<I", 0xFFFFFFFF))
 
-# --- pochettes dessinées (Pillow), rangées comme le fait Steam : appcache/librarycache/<appid>/library_600x900.jpg ---
 try:
     from PIL import Image, ImageDraw, ImageFont
     import colorsys

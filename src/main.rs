@@ -14,11 +14,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-/// Vrai quand la bibliothèque Steam n'a pas pu être lue (format du cache changé) : seuls les jeux installés s'affichent.
 static LIBRARY_UNREADABLE: AtomicBool = AtomicBool::new(false);
 
-// Identité « Vedette » (2026-11-15) : fond graphite, jaquettes en avant, plus de violet.
-const ACCENTS: [Color32; 2] = [Color32::from_rgb(0x8b, 0x5c, 0xf6), Color32::from_rgb(0xf4, 0x3f, 0x5e)]; // violet, rouge : les deux accents choisis par Pierre (2026-11-09)
+const ACCENTS: [Color32; 2] = [Color32::from_rgb(0x8b, 0x5c, 0xf6), Color32::from_rgb(0xf4, 0x3f, 0x5e)];
 const FOND: Color32 = Color32::from_rgb(0x0f, 0x10, 0x12);
 const SURFACE: Color32 = Color32::from_rgb(0x19, 0x1b, 0x1f);
 const DOUX: Color32 = Color32::from_rgb(0xb4, 0xb7, 0xbe);
@@ -30,7 +28,7 @@ enum Store {
     #[default]
     Steam,
     Epic,
-    Other, // Roblox, Minecraft, jeux ajoutés à la main
+    Other,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -41,7 +39,6 @@ enum Filter {
     Hidden,
 }
 
-/// Ce qu'on peut demander sur un jeu (clic, clic droit, clavier).
 #[derive(Clone, Copy)]
 enum Act {
     Play,
@@ -57,7 +54,6 @@ enum Act {
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
-/// 90 -> « 1,5 h » ; 40 -> « 40 min » ; 1537 -> « 26 h »
 fn fmt_time(min: u32) -> String {
     match min {
         0..=59 => format!("{min} min"),
@@ -65,7 +61,6 @@ fn fmt_time(min: u32) -> String {
         _ => format!("{} h", (min + 30) / 60),
     }
 }
-/// Nombre de minuits (heure locale) passés entre `t` et `now` : un jeu lancé hier à 23 h est « hier », pas « aujourd'hui ».
 fn days_between(now: u64, t: u64, offset: i64) -> u64 {
     let day = |x: u64| (x as i64 + offset).div_euclid(86_400);
     (day(now) - day(t)).max(0) as u64
@@ -80,13 +75,12 @@ fn fmt_ago(t: u64) -> String {
     }
 }
 
-/// Où chercher une pochette (essayées dans l'ordre).
 #[derive(Clone)]
 enum Src {
     File(PathBuf),
-    Dir(PathBuf), // dossier du jeu : exploré plus tard, dans le thread des pochettes
-    Cache(PathBuf, String, &'static str), // cache d'images de Steam : dossier de Steam, appid, nom du fichier (cherché plus tard aussi)
-    Url(String, String), // url, nom du fichier en cache
+    Dir(PathBuf),
+    Cache(PathBuf, String, &'static str),
+    Url(String, String),
 }
 
 #[derive(Clone, Default)]
@@ -95,20 +89,18 @@ struct Game {
     name: String,
     store: Store,
     installed: bool,
-    family: bool, // jeu de la bibliothèque famille Steam (pas à moi)
-    update: bool, // installé mais Steam doit d'abord le mettre à jour / finir de le télécharger
+    family: bool,
+    update: bool,
     launch_url: String,
     install_url: String,
     covers: Vec<Src>,
     last_played: u64,
-    playtime: u32,        // minutes (Steam seulement : Epic ne garde rien en local)
-    dir: Option<PathBuf>, // dossier d'installation
-    size: u64,            // octets sur le disque
+    playtime: u32,
+    dir: Option<PathBuf>,
+    size: u64,
 }
 
 impl Game {
-    /// Onglet du jeu : 0 = mes jeux Steam, 1 = famille Steam, 4 = Epic, 5 = autres
-    /// (2 = Tout et 3 = Profil ne sont pas des groupes ; les numéros 0 à 3 restent ceux de state.json).
     fn group(&self) -> usize {
         match self.store {
             Store::Steam => self.family as usize,
@@ -118,8 +110,6 @@ impl Game {
     }
 }
 
-// ---------- état sauvegardé (favoris, dernier lancement, préférences) ----------
-
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct State {
@@ -127,14 +117,14 @@ struct State {
     last: HashMap<String, u64>,
     accent: usize,
     card_w: f32,
-    scope: usize,                  // 0 = mes jeux Steam, 1 = famille Steam, 2 = tout, 3 = profil, 4 = Epic, 5 = autres (voir Game::group)
-    sort: usize,                   // 0 = nom, 1 = récents, 2 = temps de jeu
-    hidden: HashSet<String>,       // jeux masqués
-    on_launch: usize,              // 0 = rester ouvert, 1 = se réduire, 2 = se fermer
-    win: Option<[f32; 2]>,         // taille de la fenêtre à la fermeture
+    scope: usize,
+    sort: usize,
+    hidden: HashSet<String>,
+    on_launch: usize,
+    win: Option<[f32; 2]>,
     maximized: bool,
-    custom: Vec<(String, String)>, // jeux ajoutés à la main : nom, chemin (exe, raccourci)
-    collection: String,            // collection Steam qui contient « mes jeux » : vide = « Mes jeux », « - » = aucune (voir coll_name)
+    custom: Vec<(String, String)>,
+    collection: String,
 }
 impl Default for State {
     fn default() -> Self {
@@ -147,7 +137,6 @@ fn state_path() -> PathBuf {
 fn load_state() -> State {
     fs::read_to_string(state_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
-/// Écrit à côté puis renomme : une coupure pendant l'écriture ne laisse jamais un fichier à moitié écrit (favoris perdus).
 fn save_state(s: &State) {
     let p = state_path();
     let _ = fs::create_dir_all(p.parent().unwrap());
@@ -156,8 +145,6 @@ fn save_state(s: &State) {
         let _ = fs::rename(&tmp, &p);
     }
 }
-
-// ---------- lecture du format binaire Valve (appinfo.vdf / packageinfo.vdf) ----------
 
 enum V {
     S(String),
@@ -187,7 +174,6 @@ fn cstr(b: &[u8], o: &mut usize) -> Option<String> {
     *o += e + 1;
     Some(s)
 }
-/// `st` = table de chaînes (appinfo v41) ; sinon les clés sont écrites en clair (packageinfo).
 fn kv(b: &[u8], o: &mut usize, st: Option<&[String]>) -> Option<V> {
     let mut m = vec![];
     loop {
@@ -230,8 +216,6 @@ fn kv(b: &[u8], o: &mut usize, st: Option<&[String]>) -> Option<V> {
     }
 }
 
-/// Bibliothèque complète du compte, reconstituée depuis le cache local de Steam :
-/// packageinfo = les licences, appinfo = les noms et types. Aucun réseau, aucune clé d'API.
 fn steam_owned(root: &Path, extra: &HashSet<u32>) -> Vec<(u32, String)> {
     let (Ok(a), Ok(q)) = (fs::read(root.join("appcache/appinfo.vdf")), fs::read(root.join("appcache/packageinfo.vdf"))) else {
         LIBRARY_UNREADABLE.store(true, Relaxed);
@@ -241,10 +225,9 @@ fn steam_owned(root: &Path, extra: &HashSet<u32>) -> Vec<(u32, String)> {
     LIBRARY_UNREADABLE.store(r.is_none(), Relaxed);
     r.unwrap_or_default()
 }
-/// `extra` : appids à inclure même sans licence lisible ni type « game » (ex. jeux gratuits de la collection « Mes jeux »).
 fn owned_inner(a: &[u8], q: &[u8], extra: &HashSet<u32>) -> Option<Vec<(u32, String)>> {
     if u32le(a, 0)? != 0x0756_4429 {
-        return None; // autre version du format : on retombe sur les jeux installés
+        return None;
     }
     let st_off = u64::from_le_bytes(a.get(8..16)?.try_into().ok()?) as usize;
     let n = u32le(a, st_off)? as usize;
@@ -290,10 +273,6 @@ fn owned_inner(a: &[u8], q: &[u8], extra: &HashSet<u32>) -> Option<Vec<(u32, Str
     Some(out)
 }
 
-// ---------- scan Steam ----------
-
-/// Toutes les chaînes entre guillemets d'une ligne VDF : `"k"  "v"` -> [k, v]
-/// Les échappements `\\` et `\"` sont compris (un pseudo ou un nom de jeu peut contenir un guillemet).
 fn quoted(line: &str) -> Vec<String> {
     let (mut out, mut cur, mut inside, mut esc) = (vec![], String::new(), false, false);
     for c in line.chars() {
@@ -318,14 +297,13 @@ fn quoted(line: &str) -> Vec<String> {
     out
 }
 
-/// Chemin écrit comme le système le veut (sur Windows : antislashs, voir plat::native_path).
 fn backslashes(p: &Path) -> PathBuf {
     plat::native_path(p)
 }
 
 fn steam_root() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("LANCEUR_STEAM") {
-        return Some(PathBuf::from(p)).filter(|p| p.exists()); // dossier Steam imposé (installation hors norme, essais)
+        return Some(PathBuf::from(p)).filter(|p| p.exists());
     }
     plat::steam_default()
 }
@@ -346,7 +324,6 @@ fn cache_file(root: &Path, id: &str, name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Meilleure image trouvée dans le dossier d'installation (2 niveaux) : plus gros fichier dont le nom ressemble à une pochette.
 fn folder_image(dir: &Path) -> Option<PathBuf> {
     let hints = ["cover", "poster", "key_art", "keyart", "splash", "banner", "box", "logo", "icon"];
     let mut best: Option<(u64, PathBuf)> = None;
@@ -374,27 +351,22 @@ fn folder_image(dir: &Path) -> Option<PathBuf> {
 
 fn steam_covers(root: &Path, id: &str, dir: Option<&Path>) -> Vec<Src> {
     let cdn = |f: &str| format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/{f}");
-    // le cache de Steam n'est fouillé qu'au moment d'afficher la carte (thread des pochettes) :
-    // le faire ici pour toute la bibliothèque coûtait 3 s de fenêtre vide à l'ouverture
     let cache = |n: &'static str| Src::Cache(root.to_path_buf(), id.to_string(), n);
     let mut v = vec![cache("library_600x900.jpg")];
     v.push(Src::Url(cdn("library_600x900.jpg"), format!("steam_{id}_p.jpg")));
     v.extend(dir.map(|d| Src::Dir(d.to_path_buf())));
     v.extend([cache("header.jpg"), cache("library_header.jpg")]);
     v.push(Src::Url(cdn("header.jpg"), format!("steam_{id}_h.jpg")));
-    // jeux récents sans pochette ni bannière : la grande image « hero », recadrée au centre
     v.push(cache("library_hero.jpg"));
     v.push(Src::Url(cdn("library_hero.jpg"), format!("steam_{id}_hero.jpg")));
     v
 }
 
-/// Compte Steam connecté : (SteamID64, pseudo), lus dans loginusers.vdf. Plusieurs comptes sur le PC :
-/// celui marqué `MostRecent` (le dernier connecté), à défaut le premier.
 fn steam_user(root: &Path) -> Option<(String, String)> {
     parse_users(&String::from_utf8_lossy(&fs::read(root.join("config/loginusers.vdf")).ok()?))
 }
 fn parse_users(t: &str) -> Option<(String, String)> {
-    let mut users: Vec<(String, String, bool)> = vec![]; // (id, pseudo, dernier connecté)
+    let mut users: Vec<(String, String, bool)> = vec![];
     for q in t.lines().map(quoted) {
         if q.len() == 1 && q[0].len() == 17 && q[0].chars().all(|c| c.is_ascii_digit()) {
             users.push((q[0].clone(), String::new(), false));
@@ -413,14 +385,12 @@ fn steam_id(root: &Path) -> Option<String> {
     steam_user(root).map(|u| u.0)
 }
 
-/// Dossier `userdata` du compte connecté (ID de compte = SteamID64 - 76561197960265728) ; à défaut, tous ceux qui existent.
 fn user_dirs(root: &Path) -> Vec<PathBuf> {
     let base = root.join("userdata");
     let mine = steam_id(root).and_then(|s| s.parse::<u64>().ok()).map(|n| base.join(n.saturating_sub(76_561_197_960_265_728).to_string())).filter(|p| p.exists());
     mine.map(|p| vec![p]).unwrap_or_else(|| fs::read_dir(&base).into_iter().flatten().flatten().map(|e| e.path()).collect())
 }
 
-/// Pseudo Steam et fichier de l'avatar (cache local de Steam).
 fn steam_profile() -> (String, Option<PathBuf>) {
     let Some(root) = steam_root() else { return (String::new(), None) };
     let (id, name) = steam_user(&root).unwrap_or_default();
@@ -428,8 +398,6 @@ fn steam_profile() -> (String, Option<PathBuf>) {
     (name, avatar)
 }
 
-/// Temps de jeu (minutes) et dernier lancement par appid : Steam les garde en local dans localconfig.vdf,
-/// même pour les jeux désinstallés.
 fn steam_playtime(root: &Path) -> HashMap<String, (u32, u64)> {
     let mut out = HashMap::new();
     for u in user_dirs(root) {
@@ -439,7 +407,6 @@ fn steam_playtime(root: &Path) -> HashMap<String, (u32, u64)> {
     }
     out
 }
-/// VDF texte : on suit l'imbrication des blocs et on ne garde que `apps/<appid>/{Playtime, LastPlayed}`.
 fn parse_playtime(t: &str, out: &mut HashMap<String, (u32, u64)>) {
     let (mut stack, mut last): (Vec<String>, String) = (vec![], String::new());
     for l in t.lines() {
@@ -472,8 +439,6 @@ fn load_owned() -> Option<HashSet<u32>> {
     serde_json::from_str(&fs::read_to_string(owned_cache()).ok()?).ok()
 }
 
-/// Collections Steam (statiques, créées par l'utilisateur) du compte connecté : (nom, appids).
-/// Lues dans userdata/<compte>/config/cloudstorage, donc en local et instantané.
 fn collections() -> Vec<(String, HashSet<u32>)> {
     let mut out = vec![];
     let Some(root) = steam_root() else { return out };
@@ -491,7 +456,6 @@ fn collections() -> Vec<(String, HashSet<u32>)> {
     out
 }
 
-/// Nom de la collection « mes jeux » d'après le réglage : vide = « Mes jeux » (le nom de Pierre), « - » = aucune.
 fn coll_name(setting: &str) -> Option<&str> {
     match setting {
         "" => Some("Mes jeux"),
@@ -500,13 +464,11 @@ fn coll_name(setting: &str) -> Option<&str> {
     }
 }
 
-/// Les jeux de cette collection : ce sont « mes jeux » (le reste de la bibliothèque = famille Steam).
 fn collection_owned(setting: &str) -> Option<HashSet<u32>> {
     let name = coll_name(setting)?;
     collections().into_iter().find(|c| c.0.eq_ignore_ascii_case(name)).map(|c| c.1)
 }
 
-/// Mes jeux (hors famille) : liste publique de mon profil. Vide/None si le profil est privé.
 fn fetch_owned(sid: &str) -> Option<HashSet<u32>> {
     let url = format!("https://steamcommunity.com/profiles/{sid}/games?tab=all&xml=1");
     let out = plat::quiet(Command::new(plat::curl()).args(["-s", "-L", "-m", "20", &url])).output().ok()?;
@@ -518,8 +480,6 @@ fn fetch_owned(sid: &str) -> Option<HashSet<u32>> {
     (!ids.is_empty()).then_some(ids)
 }
 
-/// « Mes jeux » d'après le réglage : la collection choisie ; si elle n'existe pas, la liste du profil public gardée en cache.
-/// Réglage « Aucune » : pas de séparation du tout.
 fn owned_for(setting: &str) -> Option<HashSet<u32>> {
     coll_name(setting)?;
     collection_owned(setting).or_else(load_owned)
@@ -528,7 +488,7 @@ fn owned_for(setting: &str) -> Option<HashSet<u32>> {
 fn spawn_owned(ctx: egui::Context, coll: &str) -> mpsc::Receiver<HashSet<u32>> {
     let (tx, rx) = mpsc::channel();
     if coll_name(coll).is_none() || collection_owned(coll).is_some() {
-        return rx; // « Aucune », ou la collection locale suffit : aucun accès réseau
+        return rx;
     }
     std::thread::spawn(move || {
         let Some(sid) = steam_root().and_then(|r| steam_id(&r)) else { return };
@@ -542,7 +502,6 @@ fn spawn_owned(ctx: egui::Context, coll: &str) -> mpsc::Receiver<HashSet<u32>> {
     rx
 }
 
-/// Jeux Steam non installés : famille = absent de ma liste publique (si on la connaît).
 fn apply_family(games: &mut [Game], owned: &Option<HashSet<u32>>) {
     let Some(owned) = owned else { return };
     for g in games.iter_mut().filter(|g| g.store == Store::Steam && !g.installed) {
@@ -564,12 +523,10 @@ fn scan_steam(coll: &str) -> Vec<Game> {
             }
         }
     }
-    // le dossier de Steam est aussi dans cette liste (écrit autrement) : sans ce tri il était lu deux fois
     libs.push(backslashes(&root));
     let mut seen = HashSet::new();
     libs.retain(|l| seen.insert(plat::path_key(l)));
     let mut out: HashMap<String, Game> = HashMap::new();
-    // 1) jeux installés (manifests)
     for lib in libs {
         let Ok(rd) = fs::read_dir(lib.join("steamapps")) else { continue };
         for e in rd.flatten() {
@@ -579,7 +536,7 @@ fn scan_steam(coll: &str) -> Vec<Game> {
             }
             let Ok(t) = fs::read_to_string(e.path()) else { continue };
             let (mut id, mut name, mut last, mut dir, mut owner) = (String::new(), String::new(), 0u64, String::new(), String::new());
-            let mut flags = 4u32; // 4 = entièrement installé
+            let mut flags = 4u32;
             let mut size = 0u64;
             for l in t.lines() {
                 let q = quoted(l);
@@ -622,7 +579,6 @@ fn scan_steam(coll: &str) -> Vec<Game> {
             );
         }
     }
-    // 2) le reste de la bibliothèque (non installé)
     let skip = ["Test Server", "Dedicated Server", "Playtest", "SDK"];
     for (aid, name) in steam_owned(&root, &collection_owned(coll).unwrap_or_default()) {
         let key = format!("steam:{aid}");
@@ -648,8 +604,6 @@ fn scan_steam(coll: &str) -> Vec<Game> {
     out.into_values().collect()
 }
 
-// ---------- scan Epic ----------
-
 struct CatItem {
     title: String,
     ns: String,
@@ -657,13 +611,11 @@ struct CatItem {
     image: Option<String>,
 }
 
-/// Données du lanceur Epic : le premier emplacement habituel qui existe (Windows : ProgramData, pas forcément sur C:).
 fn epic_data() -> PathBuf {
     let c = plat::epic_candidates();
     c.iter().find(|p| p.join("Manifests").is_dir() || p.join("Catalog").is_dir()).or(c.first()).cloned().unwrap_or_default()
 }
 
-/// Cache du catalogue Epic (base64 -> JSON) : titres, identifiants et pochettes des jeux connus du compte.
 fn epic_catalog() -> HashMap<String, CatItem> {
     use base64::Engine;
     let mut out = HashMap::new();
@@ -688,17 +640,15 @@ fn epic_catalog() -> HashMap<String, CatItem> {
     out
 }
 
-/// Le cache d'Epic écrit « ? » à la place des caractères spéciaux (™, ®, espace insécable, accents).
-/// On retire ceux qu'on reconnaît : « Apex?Legends? » -> « Apex Legends ». Un accent perdu le reste (« ann?e »).
 fn epic_title(t: &str) -> String {
     let c: Vec<char> = t.chars().collect();
     let mut out = String::new();
     for (i, &ch) in c.iter().enumerate() {
         if ch == '?' && i > 0 && c[i - 1].is_alphanumeric() {
             match c.get(i + 1) {
-                None | Some(' ' | ':' | ',') => continue, // ™ ou ® en fin de mot
+                None | Some(' ' | ':' | ',') => continue,
                 Some(n) if n.is_uppercase() => {
-                    out.push(' '); // espace insécable entre deux mots
+                    out.push(' ');
                     continue;
                 }
                 _ => {}
@@ -760,14 +710,12 @@ fn scan_epic() -> Vec<Game> {
             ..Default::default()
         });
     }
-    // un même jeu peut avoir deux identifiants (manifeste installé + catalogue) : on garde l'installé, déjà placé en premier
     let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
     let mut titles = HashSet::new();
     out.retain(|g| titles.insert(norm(&g.name)));
     out
 }
 
-/// Ce que le lanceur a trouvé sur le PC : (trouvé ?, phrase). Sert au premier lancement et au diagnostic du Profil.
 fn setup_lines() -> Vec<(bool, String)> {
     let mut v = vec![];
     match steam_root() {
@@ -782,15 +730,12 @@ fn setup_lines() -> Vec<(bool, String)> {
         None => v.push((false, "Steam introuvable".to_string())),
     }
     if !cfg!(all(unix, not(target_os = "macos"))) {
-        // sous Linux Epic n'a pas de lanceur : inutile de dire qu'il est « introuvable »
         let epic = epic_data().join("Manifests").exists();
         v.push((epic, if epic { "Epic Games Launcher trouvé" } else { "Epic Games Launcher introuvable" }.to_string()));
     }
     v
 }
 
-/// Hors boutiques : Roblox et Minecraft s'ils sont là, plus les jeux ajoutés à la main (Profil > Ajouter un jeu).
-/// Ubisoft Connect : rien à détecter ici (ses jeux installés passent par Steam).
 fn scan_other(custom: &[(String, String)]) -> Vec<Game> {
     let other = |id: String, name: &str, target: String, dir: Option<PathBuf>| Game {
         id,
@@ -798,13 +743,10 @@ fn scan_other(custom: &[(String, String)]) -> Vec<Game> {
         store: Store::Other,
         installed: true,
         launch_url: target,
-        // pas de recherche d'image dans le dossier : pour un raccourci du Bureau ou un .exe de System32, elle ramène n'importe quoi
-        // (pochette = lettre, ou celle choisie par clic droit)
         dir,
         ..Default::default()
     };
     let mut out = vec![];
-    // Roblox et Minecraft quand ils sont installés de la façon habituelle (Windows et Mac, voir plat::autres_jeux)
     for (id, name, target) in plat::autres_jeux() {
         let dir = Path::new(&target).parent().filter(|_| !target.starts_with("shell:")).map(Path::to_path_buf);
         out.push(other(id.into(), name, target, dir));
@@ -827,29 +769,25 @@ fn open_url(url: &str) {
     plat::open(url);
 }
 
-/// Boîte « Ouvrir » du système, dans un thread (le chemin choisi arrive par le canal ; voir plat::choose_file).
 fn pick_file(what: Pick, tx: mpsc::Sender<(Pick, String)>, ctx: egui::Context) {
     std::thread::spawn(move || {
         match plat::choose_file(matches!(what, Pick::Cover(_))) {
             Ok(Some(path)) => drop(tx.send((what, path))),
-            Ok(None) => return, // fenêtre fermée sans choisir
+            Ok(None) => return,
             Err(message) => drop(tx.send((Pick::Message, message))),
         }
         ctx.request_repaint();
     });
 }
 enum Pick {
-    Cover(String), // pochette personnalisée pour ce jeu
+    Cover(String),
     AddGame,
-    Message, // la boîte n'a pas pu s'ouvrir : le texte dit pourquoi
+    Message,
 }
-/// Pochette choisie par l'utilisateur : elle passe avant toutes les autres.
 fn custom_cover(id: &str) -> PathBuf {
     let safe: String = id.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     plat::cache_dir().join("covers").join(format!("custom_{safe}"))
 }
-
-// ---------- pochettes : récupération + mise à la bonne taille (200x300) ----------
 
 fn fetch(url: &str, to: &Path) -> bool {
     let ok = plat::quiet(Command::new(plat::curl()).args(["-s", "-f", "-L", "-m", "15", "-o"]).arg(to).arg(url)).status().is_ok_and(|s| s.success());
@@ -883,7 +821,6 @@ fn resolve(src: &Src, cache: &Path) -> Option<image::DynamicImage> {
     }
 }
 
-/// Ratio vertical (~2:3) : on remplit la carte. Autre ratio (bannière, icône) : on l'ajuste au centre sur fond sombre.
 fn fit(img: image::DynamicImage, crop: bool) -> image::RgbaImage {
     let f = image::imageops::FilterType::Triangle;
     let r = img.width() as f32 / img.height().max(1) as f32;
@@ -897,8 +834,6 @@ fn fit(img: image::DynamicImage, crop: bool) -> image::RgbaImage {
 }
 
 type Job = (String, Vec<Src>);
-/// Pochettes à la demande : une carte qui devient visible dépose sa demande, 4 threads se partagent la file
-/// (le téléchargement est le point lent). Rien n'est chargé pour les jeux qu'on ne regarde jamais.
 fn spawn_loader(ctx: egui::Context) -> (mpsc::Sender<Job>, mpsc::Receiver<(String, Option<ColorImage>)>) {
     let cache = plat::cache_dir().join("covers");
     let _ = fs::create_dir_all(&cache);
@@ -911,7 +846,6 @@ fn spawn_loader(ctx: egui::Context) -> (mpsc::Sender<Job>, mpsc::Receiver<(Strin
             let job = job_rx.lock().unwrap().recv();
             let Ok((id, covers)) = job else { return };
             let found = covers.iter().find_map(|s| resolve(s, &cache).map(|i| (i, matches!(s, Src::Url(_, n) if n.contains("hero")) || matches!(s, Src::Cache(_, _, n) if n.contains("hero")))));
-            // aucune image nulle part : on le dit aussi, pour ne pas retenter les téléchargements à chaque rescan
             let ci = found.map(|(img, crop)| ColorImage::from_rgba_unmultiplied([TEX_W as usize, TEX_H as usize], fit(img, crop).as_raw()));
             if tx.send((id, ci)).is_err() {
                 return;
@@ -922,35 +856,33 @@ fn spawn_loader(ctx: egui::Context) -> (mpsc::Sender<Job>, mpsc::Receiver<(Strin
     (job_tx, rx)
 }
 
-// ---------- interface ----------
-
 struct App {
     games: Vec<Game>,
     tex: HashMap<String, TextureHandle>,
-    requested: HashSet<String>, // pochettes déjà demandées au chargeur
+    requested: HashSet<String>,
     jobs: mpsc::Sender<Job>,
     rx: mpsc::Receiver<(String, Option<ColorImage>)>,
-    no_cover: HashSet<String>,        // jeux sans aucune pochette trouvée : pas redemandés avant un F5
-    popup_at_press: bool,             // un menu était ouvert quand le bouton de la souris a été enfoncé
-    last_play: Option<(String, f64)>, // dernier jeu lancé et à quelle heure (contre le double-clic)
+    no_cover: HashSet<String>,
+    popup_at_press: bool,
+    last_play: Option<(String, f64)>,
     owned: Option<HashSet<u32>>,
     owned_rx: mpsc::Receiver<HashSet<u32>>,
-    scan_rx: Option<mpsc::Receiver<(Vec<Game>, Option<HashSet<u32>>)>>, // rescan en cours (arrière-plan)
+    scan_rx: Option<mpsc::Receiver<(Vec<Game>, Option<HashSet<u32>>)>>,
     last_scan: f64,
     was_focused: bool,
     pick_tx: mpsc::Sender<(Pick, String)>,
     pick_rx: mpsc::Receiver<(Pick, String)>,
     query: String,
     focus_search: bool,
-    sel: Option<usize>, // carte choisie au clavier (rang dans la liste affichée)
+    sel: Option<usize>,
     sel_moved: bool,
     filter: Filter,
     st: State,
-    toast: Option<(String, f64)>, // message bref en bas de fenêtre, heure de fin
+    toast: Option<(String, f64)>,
     persona: String,
     avatar: Option<TextureHandle>,
-    colls: Vec<String>,         // noms des collections Steam (réglage du Profil)
-    diag: Vec<(bool, String)>,  // ce qui a été trouvé sur le PC (Profil, premier lancement)
+    colls: Vec<String>,
+    diag: Vec<(bool, String)>,
 }
 
 fn apply_theme(ctx: &egui::Context, accent: Color32) {
@@ -979,7 +911,6 @@ fn draw_star(p: &egui::Painter, c: egui::Pos2, r: f32, filled: bool, col: Color3
     p.add(egui::Shape::closed_line(pts, egui::Stroke::new(1.4, col)));
 }
 
-/// Bouton rafraîchir : flèche circulaire dessinée (la police système n'a pas le symbole ↻).
 fn draw_refresh(p: &egui::Painter, r: egui::Rect, hover: bool, accent: Color32) {
     use std::f32::consts::PI;
     p.rect_filled(r, 6.0, if hover { Color32::from_white_alpha(22) } else { Color32::from_white_alpha(8) });
@@ -989,7 +920,6 @@ fn draw_refresh(p: &egui::Painter, r: egui::Rect, hover: bool, accent: Color32) 
     let pts: Vec<egui::Pos2> = (0..=24).map(|i| at(-PI / 3.0 + i as f32 * (1.5 * PI) / 24.0)).collect();
     let end = *pts.last().unwrap();
     p.add(egui::Shape::line(pts, egui::Stroke::new(1.8, col)));
-    // pointe de flèche à l'extrémité de l'arc (tangente dans le sens du tracé)
     let a = -PI / 3.0 + 1.5 * PI;
     let tan = Vec2::new(-a.sin(), a.cos());
     let n = Vec2::new(a.cos(), a.sin());
@@ -1008,7 +938,6 @@ fn draw_download(p: &egui::Painter, c: egui::Pos2, col: Color32) {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        // Schibsted Grotesk, la police du portfolio (licence OFL, assets/fonts) : le rappel commun à tous les projets.
         {
             let mut fonts = egui::FontDefinitions::default();
             let mut ajouter = |nom: &str, octets: &'static [u8]| {
@@ -1029,7 +958,6 @@ impl App {
         st.on_launch = st.on_launch.min(2);
         st.accent = st.accent.min(ACCENTS.len() - 1);
         st.card_w = if st.card_w.is_finite() { st.card_w.clamp(120.0, 260.0) } else { 170.0 };
-        // toujours le thème sombre : sans ça, un Mac ou un Windows en mode clair affichait des textes noirs sur fond noir
         cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
         apply_theme(&cc.egui_ctx, ACCENTS[st.accent]);
         let owned = owned_for(&st.collection);
@@ -1074,7 +1002,6 @@ impl App {
         app
     }
 
-    /// Relit ce qui dépend de l'installation (collections, Steam/Epic trouvés) : au démarrage et après chaque rescan.
     fn refresh_diag(&mut self) {
         self.colls = collections().into_iter().map(|c| c.0).collect();
         self.colls.sort();
@@ -1082,7 +1009,6 @@ impl App {
         self.diag = setup_lines();
     }
 
-    /// Rescan dans un thread (≈300 ms de lecture disque) : la fenêtre ne se fige pas.
     fn rescan(&mut self, ctx: &egui::Context) {
         if self.scan_rx.is_some() {
             return;
@@ -1101,13 +1027,11 @@ impl App {
         self.toast = Some((text, ctx.input(|i| i.time) + 3.0));
     }
 
-    /// Exécute une action sur le jeu `i` (clic, menu du clic droit, Entrée).
     fn act(&mut self, ctx: &egui::Context, i: usize, a: Act) {
         let g = self.games[i].clone();
         let steam_id = g.id.trim_start_matches("steam:");
         match a {
             Act::Play => {
-                // double-clic (réflexe du Bureau) : le jeu ne part qu'une fois
                 let t = ctx.input(|i| i.time);
                 if self.last_play.as_ref().is_some_and(|(id, at)| *id == g.id && t - at < 3.0) {
                     return;
@@ -1148,7 +1072,7 @@ impl App {
                     open_url(&format!("https://store.epicgames.com/fr/browse?q={q}"));
                 }
             },
-            Act::Uninstall => open_url(&format!("steam://uninstall/{steam_id}")), // Steam demande lui-même confirmation
+            Act::Uninstall => open_url(&format!("steam://uninstall/{steam_id}")),
             Act::Cover => pick_file(Pick::Cover(g.id), self.pick_tx.clone(), ctx.clone()),
             Act::CoverReset => {
                 let _ = fs::remove_file(custom_cover(&g.id));
@@ -1168,10 +1092,9 @@ impl App {
             self.sel_moved = false;
         }
         if !ui.is_rect_visible(rect) {
-            return; // hors de l'écran : rien à dessiner, rien à charger
+            return;
         }
         let fav = self.st.favs.contains(&g.id);
-        // l'étoile est posée par-dessus la carte : quand la souris est dessus, c'est elle qui est « survolée », plus la carte
         let star_rect = egui::Rect::from_center_size(rect.right_top() + Vec2::new(-18.0, 18.0), Vec2::splat(26.0));
         let star = ui.interact(star_rect, egui::Id::unique(("star", &g.id)), Sense::click());
         let over = resp.hovered() || star.hovered();
@@ -1200,7 +1123,6 @@ impl App {
                 draw_download(&p, rect.center() - Vec2::new(0.0, 20.0), accent);
             }
         }
-        // bandeau titre : 2 lignes au plus (coupé par « … »), le bandeau s'agrandit pour ne pas recouvrir l'étiquette
         let mut job = egui::text::LayoutJob::simple(g.name.clone(), FontId::proportional(13.0), Color32::WHITE, w - 16.0);
         job.wrap.max_rows = 2;
         let galley = p.layout_job(job);
@@ -1223,7 +1145,6 @@ impl App {
             tag += &format!(", {}", fmt_time(g.playtime));
         }
         p.text(egui::pos2(rect.min.x + 8.0, rect.max.y - 11.0), egui::Align2::LEFT_CENTER, tag, FontId::proportional(11.5), DOUX);
-        // étoile favori
         if fav || over {
             p.circle_filled(star_rect.center(), 13.0, Color32::from_black_alpha(if star.hovered() { 220 } else { 150 }));
             draw_star(&p, star_rect.center(), 8.0, fav, if fav { accent } else { Color32::from_white_alpha(if star.hovered() { 255 } else { 190 }) });
@@ -1255,7 +1176,7 @@ impl App {
         let mut act = None;
         let hidden = self.st.hidden.contains(&g.id);
         resp.context_menu(|ui| {
-            let has_custom = custom_cover(&g.id).exists(); // seulement quand le menu est ouvert
+            let has_custom = custom_cover(&g.id).exists();
             let mut item = |ui: &mut egui::Ui, label: &str, a: Act| {
                 if ui.button(label).clicked() {
                     act = Some(a);
@@ -1281,7 +1202,6 @@ impl App {
                 item(ui, "Désinstaller…", Act::Uninstall);
             }
         });
-        // un clic qui sert à refermer un menu (clic droit, tri…) ne doit pas lancer le jeu qui se trouve dessous
         if self.popup_at_press {
         } else if star.clicked() {
             act = Some(Act::Fav);
@@ -1294,7 +1214,6 @@ impl App {
         }
     }
 
-    /// Bandeau « Vedette » : la jaquette en grand, le nom, le temps de jeu et un bouton Jouer. Renvoie vrai si on clique Jouer.
     fn vedette(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
         let g = self.games[i].clone();
         if !self.tex.contains_key(&g.id) && self.requested.insert(g.id.clone()) {
@@ -1322,7 +1241,6 @@ impl App {
                     let last = g.last_played.max(*self.st.last.get(&g.id).unwrap_or(&0));
                     ui.label(RichText::new(if last > 0 { "Dernier lancé" } else { "Le plus joué" }).size(15.0).color(DOUX));
                     ui.label(RichText::new(&g.name).font(FontId::new(46.0, egui::FontFamily::Name("titre".into()))).color(Color32::WHITE));
-                    // seul Steam garde un temps de jeu : pour les autres on n'écrit pas « jamais joué », on n'en sait rien
                     let info = match (g.playtime > 0, last > 0) {
                         (true, true) => format!("{} de jeu, lancé {}", fmt_time(g.playtime), fmt_ago(last)),
                         (true, false) => format!("{} de jeu", fmt_time(g.playtime)),
@@ -1333,7 +1251,6 @@ impl App {
                     let bouton = egui::Button::new(RichText::new("Jouer").font(FontId::new(18.0, egui::FontFamily::Name("gras".into()))).color(FOND))
                         .fill(Color32::WHITE)
                         .corner_radius(8.0);
-                    // add_sized centre le mot dans le bouton (avec min_size il restait collé à gauche)
                     jouer = ui.add_sized(Vec2::new(130.0, 46.0), bouton).clicked() && !self.popup_at_press;
                 });
             });
@@ -1341,7 +1258,6 @@ impl App {
         jouer
     }
 
-    /// Onglet Profil : chiffres tirés des données locales de Steam, puis les réglages.
     fn profile(&mut self, ui: &mut egui::Ui, accent: Color32, rescan: &mut bool) {
         let gray = Color32::from_gray(150);
         let last = |g: &Game| g.last_played.max(*self.st.last.get(&g.id).unwrap_or(&0));
@@ -1390,7 +1306,7 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(10.0);
                 for (big, small) in &tiles {
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(224.0, 86.0), Sense::hover()); // 224 : la légende la plus longue tient dans la tuile
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(224.0, 86.0), Sense::hover());
                     let p = ui.painter();
                     p.rect_filled(r, 10.0, Color32::from_rgb(0x16, 0x19, 0x1f));
                     p.text(r.min + Vec2::new(14.0, 10.0), egui::Align2::LEFT_TOP, big, FontId::proportional(28.0), Color32::WHITE);
@@ -1403,7 +1319,6 @@ impl App {
                 for (i, (name, min)) in top.iter().enumerate() {
                     let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(760.0), 26.0), Sense::hover());
                     let p = ui.painter();
-                    // nom coupé par « … » à la largeur de sa colonne : un long titre passait sur la barre
                     let mut job = egui::text::LayoutJob::simple(format!("{}. {name}", i + 1), FontId::proportional(14.0), Color32::WHITE, 236.0);
                     job.wrap.max_rows = 1;
                     job.wrap.break_anywhere = true;
@@ -1525,18 +1440,15 @@ impl eframe::App for App {
             }
         }
         if let Ok(set) = self.owned_rx.try_recv() {
-            // la liste du profil public arrive après coup : on l'ignore si entre-temps le réglage est passé sur « Aucune »
             if coll_name(&self.st.collection).is_some() {
                 self.owned = Some(set);
                 apply_family(&mut self.games, &self.owned);
             }
         }
-        // un menu (clic droit, tri, collection) était-il ouvert quand le bouton de la souris a été enfoncé ?
         let popup = egui::Popup::is_any_open(ctx);
         if ctx.input(|i| i.pointer.any_pressed()) {
             self.popup_at_press = popup;
         }
-        // résultat d'un rescan fait en arrière-plan : on garde les pochettes déjà chargées (pas de clignotement)
         let scanned = self.scan_rx.as_ref().and_then(|r| r.try_recv().ok());
         if let Some((games, owned)) = scanned {
             self.games = games;
@@ -1544,18 +1456,15 @@ impl eframe::App for App {
             self.refresh_diag();
             self.scan_rx = None;
             self.tex.retain(|id, _| self.games.iter().any(|g| &g.id == id));
-            // les jeux sans pochette ne sont pas redemandés (3 téléchargements ratés chacun) : seulement après un F5
             self.requested.retain(|id| self.tex.contains_key(id) || self.no_cover.contains(id));
         }
         let accent = ACCENTS[self.st.accent.min(ACCENTS.len() - 1)];
         let (time, focused) = ctx.input(|i| (i.time, i.focused));
         let mut rescan = ctx.input(|i| i.key_pressed(egui::Key::F5));
-        let mut manual = rescan; // rescan demandé (F5, bouton) et non automatique : on retente aussi les pochettes manquantes
-        // retour sur la fenêtre (après une installation, un jeu…) : on rescanne tout seul, au plus toutes les 10 s
+        let mut manual = rescan;
         rescan |= focused && !self.was_focused && time - self.last_scan > 10.0;
         self.was_focused = focused;
         let mut dirty = false;
-        // fichier choisi dans la boîte « Ouvrir » (pochette personnalisée, jeu ajouté à la main)
         while let Ok((what, path)) = self.pick_rx.try_recv() {
             match what {
                 Pick::Cover(id) => {
@@ -1578,7 +1487,6 @@ impl eframe::App for App {
                 }
             }
         }
-        // taille de la fenêtre : retenue en continu, écrite à la fermeture
         let (inner, maxi, mini, closing) = ctx.input(|i| (i.viewport().inner_rect, i.viewport().maximized.unwrap_or(false), i.viewport().minimized.unwrap_or(false), i.viewport().close_requested()));
         if !mini {
             self.st.maximized = maxi;
@@ -1600,7 +1508,7 @@ impl eframe::App for App {
                 if search.changed() {
                     self.sel = None;
                     if self.st.scope == 3 && !self.query.is_empty() {
-                        self.st.scope = 2; // chercher depuis le Profil : on montre les résultats, dans « Tout »
+                        self.st.scope = 2;
                     }
                 }
                 search_focused = search.has_focus();
@@ -1634,19 +1542,16 @@ impl eframe::App for App {
                 });
             });
             ui.add_space(8.0);
-            // 2e ligne : à qui sont les jeux (onglets) + profil, puis les filtres à droite
             ui.horizontal(|ui| {
                 let mut count = [0usize; 6];
                 for g in self.games.iter().filter(|g| !self.st.hidden.contains(&g.id)) {
                     count[g.group()] += 1;
                     count[2] += 1;
                 }
-                // Steam, Famille, Epic, Autres : cachés quand ils n'ont aucun jeu (PC sans Steam : plus d'onglet « Steam 0 » vide à l'ouverture)
                 let optional = |i: usize| matches!(i, 0 | 1 | 4 | 5);
                 if optional(self.st.scope) && count[self.st.scope] == 0 {
-                    self.st.scope = 2; // onglet vidé (plus aucun jeu) : on passe sur « Tout »
+                    self.st.scope = 2;
                 }
-                // ordre d'affichage ≠ numéros : les numéros 0 à 3 sont ceux déjà enregistrés dans state.json
                 for (i, name) in [(0, "Steam"), (1, "Famille Steam"), (4, "Epic"), (5, "Autres"), (2, "Tout"), (3, "Profil")] {
                     if optional(i) && count[i] == 0 {
                         continue;
@@ -1678,11 +1583,8 @@ impl eframe::App for App {
             });
         });
 
-        // Clavier, partie commune : Échap efface la recherche, taper du texte part dans la recherche.
-        // Fait ici, avant de filtrer : même quand la recherche ne trouve rien (avant, le clavier était alors sans effet).
         let typed: String = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.as_str()) } else { None }).collect());
         if popup {
-            // un menu est ouvert : Échap le referme, les lettres ne vont nulle part
         } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.query.clear();
             self.sel = None;
@@ -1716,7 +1618,6 @@ impl eframe::App for App {
                 return;
             }
             if self.games.is_empty() {
-                // premier lancement sur un PC sans rien de reconnu : on dit ce qui a été cherché
                 ui.vertical_centered(|ui| {
                     ui.add_space(50.0);
                     ui.label(RichText::new("Aucun jeu trouvé sur ce PC").size(24.0).strong());
@@ -1770,7 +1671,6 @@ impl eframe::App for App {
                 ui.centered_and_justified(|ui| ui.label(RichText::new("Aucun jeu à afficher").color(Color32::GRAY).size(16.0)));
                 return;
             }
-            // blocs : installés puis à installer (et, dans « Tout », plateforme par plateforme)
             let mut blocks: Vec<(String, Vec<usize>)> = vec![];
             for (grp, who) in [(0, "Steam"), (1, "Famille Steam"), (4, "Epic"), (5, "Autres")] {
                 for (inst, what) in [(true, "Installés"), (false, "À installer")] {
@@ -1783,8 +1683,6 @@ impl eframe::App for App {
             let order: Vec<usize> = blocks.iter().flat_map(|b| b.1.iter().copied()).collect();
             let n = order.len();
             self.sel = self.sel.filter(|&s| s < n);
-            // Vedette : le dernier jeu installé lancé (à défaut le plus joué), seulement sur la vue d'ensemble.
-            // Aucun jeu jamais lancé dans cet onglet (Epic au premier jour…) : pas de vedette, plutôt qu'un jeu pris au hasard.
             let vedette_i = if q.is_empty() && self.filter == Filter::All {
                 idx.iter().copied().filter(|&i| self.games[i].installed && (last(&self.games[i]) > 0 || self.games[i].playtime > 0)).max_by_key(|&i| {
                     let g = &self.games[i];
@@ -1796,17 +1694,13 @@ impl eframe::App for App {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 let gap = 14.0;
                 ui.spacing_mut().item_spacing = Vec2::splat(gap);
-                // les cartes s'élargissent pour remplir la ligne : pas de bande vide à droite
                 let cols = ((ui.available_width() + gap) / (self.st.card_w + gap)).floor().max(1.0);
                 let w = ((ui.available_width() - (cols - 1.0) * gap) / cols).floor();
 
-                // clavier, partie grille : flèches + Entrée (Échap et la frappe directe sont traités plus haut)
-                // ponytail: haut/bas avancent d'une ligne « à plat », sans tenir compte des titres de blocs (décalage de colonne possible entre deux blocs)
                 let c = cols as usize;
                 let key = |k| ctx.input(|i| i.key_pressed(k));
                 let mut launch = None;
                 if popup {
-                    // un menu est ouvert : les flèches et Entrée sont pour lui
                 } else if search_enter {
                     if !q.is_empty() {
                         launch = Some(order[self.sel.unwrap_or(0)]);
@@ -1882,7 +1776,6 @@ impl eframe::App for App {
 mod tests {
     use super::*;
     use std::time::Instant;
-    // Essai sur le vrai PC (Steam, Epic, collection « Mes jeux » de Pierre) : `cargo test --release -- --ignored --nocapture`
     #[test]
     #[ignore = "dépend de l'installation Steam/Epic de ce PC"]
     fn scan_timing() {
@@ -1958,7 +1851,7 @@ mod tests {
 
     #[test]
     fn calendar_days() {
-        let minuit = 1_700_006_400; // 2023-11-15 00:00 UTC
+        let minuit = 1_700_006_400;
         assert_eq!(days_between(minuit + 9 * 3600, minuit - 3600, 0), 1, "hier à 23 h, vu à 9 h : hier");
         assert_eq!(days_between(minuit + 9 * 3600, minuit + 3600, 0), 0);
         assert_eq!(days_between(minuit + 1800, minuit - 1800, 3600), 0, "à UTC+1, 23 h 30 et 0 h 30 UTC sont le même jour");
@@ -1980,7 +1873,6 @@ mod tests {
 }
 
 fn main() -> eframe::Result {
-    // taille retenue d'une fois sur l'autre (state.json), bornée pour ne jamais rouvrir une fenêtre minuscule
     let st = load_state();
     let [w, h] = st.win.unwrap_or([1100.0, 720.0]);
     let mut viewport = egui::ViewportBuilder::default()
@@ -1988,12 +1880,10 @@ fn main() -> eframe::Result {
         .with_min_inner_size([860.0, 420.0])
         .with_maximized(st.maximized)
         .with_title("Lanceur");
-    // icône de la fenêtre et de la barre des tâches (le même logo que dans l'exe)
     if let Ok(img) = image::load_from_memory(include_bytes!("../assets/icon256.png")) {
         let rgba = img.to_rgba8();
         viewport = viewport.with_icon(egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() });
     }
-    // Mac : Metal (via wgpu) plutôt qu'OpenGL, que macOS ne garde que par tolérance
     #[cfg(target_os = "macos")]
     let opts = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Wgpu, ..Default::default() };
     #[cfg(not(target_os = "macos"))]

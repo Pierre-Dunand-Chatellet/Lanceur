@@ -1,6 +1,3 @@
-# Dependabot : alerte et propose une mise à jour quand une dépendance a une faille
-# connue ou une nouvelle version. Les actions GitHub sont épinglées par empreinte de
-# commit dans compiler.yml : Dependabot met aussi ces empreintes à jour.
 version: 2
 updates:
   - package-ecosystem: "cargo"
