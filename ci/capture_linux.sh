@@ -5,11 +5,16 @@ sleep 2
 pid=$!
 sleep 10
 if kill -0 $pid 2>/dev/null; then echo "L appli tourne toujours apres 10 s"; else echo "L APPLI S EST ARRETEE"; cat "$RUNNER_TEMP/lanceur.log"; exit 1; fi
+fen=$(xdotool search --name Lanceur | head -1)
+eval "$(xdotool getwindowgeometry --shell "$fen")"
 import -window root "$1-steam.png"
-xdotool mousemove 209 67 click 1; sleep 3
+xdotool mousemove --window "$fen" $((WIDTH - 110)) 38 click 1; sleep 2
+import -window root "$1-amis.png"
+xdotool key Escape; sleep 1
+xdotool mousemove --window "$fen" 32 148 click 1; sleep 3
 import -window root "$1-profil.png"
-xdotool mousemove 127 67 click 1; sleep 2
-xdotool search --name Lanceur windowfocus 2>/dev/null || true
+xdotool mousemove --window "$fen" 32 96 click 1; sleep 2
+xdotool windowfocus "$fen" 2>/dev/null || true
 sleep 1
 xdotool type --delay 150 ka; sleep 3
 import -window root "$1-recherche.png"

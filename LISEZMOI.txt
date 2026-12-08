@@ -18,32 +18,33 @@ Pour l'utiliser
 
 Ce qu'elle lit et ce qu'elle envoie
   - Elle lit les fichiers locaux de Steam et d'Epic (liste des jeux, temps de jeu,
-    pseudo, avatar). Rien n'est envoyé nulle part.
-  - Seul accès réseau : le téléchargement des pochettes (serveurs d'images de Steam
-    et d'Epic), gardées ensuite dans %LOCALAPPDATA%\Lanceur\covers.
-  - Tes réglages (favoris, jeux masqués, taille de fenêtre) sont dans
+    pseudo, avatar, amis). Ces fichiers ne sont envoyés nulle part.
+  - Accès réseau : le téléchargement des images (pochettes, grandes images, logos et
+    avatars des amis, depuis les serveurs d'images de Steam et d'Epic), gardées ensuite
+    dans %LOCALAPPDATA%\Lanceur\covers. Si tu ajoutes une clé d'API Steam : une demande
+    par minute à api.steampowered.com pour le statut des amis.
+  - Tes réglages (favoris, jeux masqués, taille de fenêtre, clé d'API) sont dans
     %APPDATA%\Lanceur\state.json.
   - Pour tout enlever : supprime Lanceur.exe et ces deux dossiers « Lanceur ».
 
 Les onglets
-  Steam / Famille Steam / Epic / Autres / Tout / Profil.
-  - Famille Steam : Steam ne dit pas en local quels jeux non installés sont à toi ou
-    prêtés par la famille. Pour les séparer, range les tiens dans une collection
-    Steam (clic droit sur un jeu > Ajouter à > nouvelle collection), puis choisis-la
-    dans Profil > « Collection Steam qui contient mes jeux ». Sans collection, tout
-    est dans « Steam » (sauf les jeux installés qui appartiennent à un autre compte).
+  À gauche : Jeux, Profil, Rescanner, Réglages. En haut : Steam / Epic / Autres / Tout.
+  - Steam : tous les jeux Steam du compte, dans un seul onglet.
+  - Amis : les ronds en haut à droite. Clique dessus pour la liste. Sans clé, Steam ne
+    dit pas qui est en ligne, et la liste peut contenir des gens croisés en jeu. Une clé
+    d'API Steam (facultative, Réglages > Amis Steam) donne la vraie liste et le statut.
   - Epic : la liste « à installer » vient du cache du lanceur Epic, elle peut contenir
     des jeux que tu n'as pas. Epic ne garde pas le temps de jeu sur le PC.
-  - Autres : Roblox et Minecraft sont trouvés tout seuls. Profil > « Ajouter un jeu... »
+  - Autres : Roblox et Minecraft sont trouvés tout seuls. Réglages > « Ajouter un jeu... »
     pour un .exe ou un raccourci (GOG, EA, Ubisoft, Battle.net, etc.).
 
 Astuces
   - Clic droit sur un jeu : dossier, page du magasin, pochette perso, masquer, désinstaller.
   - Tape directement pour chercher. Flèches + Entrée pour lancer. Échap efface. F5 rescanne.
-  - Profil > « Quand je lance un jeu » : rester ouvert, se réduire ou se fermer.
+  - Réglages > « Au lancement d'un jeu » : rester ouvert, se réduire ou se fermer.
 
 Ça ne marche pas ?
-  Ouvre l'onglet Profil, section Diagnostic : elle dit ce que l'appli a trouvé (Steam,
+  Ouvre les Réglages (roue en bas à gauche), section Diagnostic : elle dit ce que l'appli a trouvé (Steam,
   compte, Epic). Si ton Steam est dans un dossier inhabituel, lance l'appli avec la
   variable d'environnement LANCEUR_STEAM=le\dossier\de\Steam.
   Si « bibliothèque illisible » s'affiche : Steam a changé le format de son cache ;

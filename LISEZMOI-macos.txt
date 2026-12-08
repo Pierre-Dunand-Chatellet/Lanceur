@@ -21,32 +21,31 @@ Il faut
     Terminal avec LANCEUR_STEAM=/ton/dossier/steam.
 
 Ce qu'il lit et ce qu'il envoie
-  - Il lit les fichiers locaux de Steam (liste des jeux, temps de jeu, pseudo, avatar).
-    Rien n'est envoyé nulle part.
-  - Seul accès réseau : le téléchargement des pochettes (serveurs d'images de Steam),
+  - Il lit les fichiers locaux de Steam (liste des jeux, temps de jeu, pseudo, avatar,
+    amis). Ces fichiers ne sont envoyés nulle part.
+  - Accès réseau : le téléchargement des images (pochettes, grandes images, logos et
+    avatars des amis, serveurs d'images de Steam) ; avec une clé d'API Steam facultative,
+    une demande par minute à api.steampowered.com pour le statut des amis. Images
     gardées ensuite dans ~/Library/Caches/Lanceur/covers.
-  - Tes réglages (favoris, jeux masqués, taille de fenêtre) sont dans
+  - Tes réglages (favoris, jeux masqués, taille de fenêtre, clé d'API) sont dans
     ~/Library/Application Support/Lanceur/state.json.
   - Pour tout enlever : supprime Lanceur.app et ces deux dossiers « Lanceur ».
 
 Ce qui marche, et ce qui est incertain sur Mac
-  - Onglets Steam / Famille Steam / Tout / Profil, installés et à installer, temps de jeu,
+  - Onglets Steam / Autres / Tout, Profil, Réglages, amis Steam, installés et à installer, temps de jeu,
     tri, recherche au clavier, clic droit, favoris, jeux masqués : comme sous Windows.
   - Epic Games : Lanceur cherche les données du lanceur Epic dans les dossiers où elles
     se trouvent d'après ce que j'ai pu lire, mais je n'ai pas pu le vérifier sur un Mac.
     Si l'onglet Epic n'apparaît pas alors que tu as des jeux Epic, dis-le moi.
   - Roblox et Minecraft sont trouvés tout seuls s'ils sont dans Applications.
-  - « Ajouter un jeu » (Profil) : une application (.app) ou un programme.
-  - Famille Steam : Steam ne dit pas en local quels jeux sont à toi ou prêtés. Range les
-    tiens dans une collection Steam, puis choisis-la dans Profil > « Collection Steam qui
-    contient mes jeux ».
+  - « Ajouter un jeu » (Réglages) : une application (.app) ou un programme.
 
 Astuces
   - Tape directement pour chercher. Flèches + Entrée pour lancer. Échap efface. F5 rescanne.
   - Clic droit sur un jeu : dossier, page du magasin, pochette perso, masquer, désinstaller.
 
 Ça ne marche pas ?
-  Ouvre l'onglet Profil, section Diagnostic : elle dit ce que l'appli a trouvé (Steam,
+  Ouvre les Réglages (roue en bas à gauche), section Diagnostic : elle dit ce que l'appli a trouvé (Steam,
   compte). Dis-le sur https://github.com/Pierre-Dunand-Chatellet/Lanceur/issues
 
 Limites

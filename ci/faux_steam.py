@@ -26,8 +26,14 @@ for appid, nom, minutes, jours, installe in JEUX:
             '"AppState"\n{\n\t"appid"\t\t"%d"\n\t"name"\t\t"%s"\n\t"StateFlags"\t\t"4"\n\t"installdir"\t\t"jeu%d"\n\t"LastOwner"\t\t"%s"\n\t"SizeOnDisk"\t\t"%d"\n\t"LastPlayed"\t\t"%d"\n}\n'
             % (appid, nom, appid, STEAMID, 4_000_000_000 + appid % 1000 * 1000, dernier), encoding="utf-8")
         apps += '\t\t\t\t\t"%d"\n\t\t\t\t\t{\n\t\t\t\t\t\t"LastPlayed"\t\t"%d"\n\t\t\t\t\t\t"Playtime"\t\t"%d"\n\t\t\t\t\t}\n' % (appid, dernier, minutes)
+AMIS = [(70000001, "Léa", "a1"), (70000002, "Tom_42", "b2"), (70000003, "Nadia", "c3"), (70000004, "Kevin le Grand", "d4"),
+        (70000005, "Sacha", "e5"), (70000006, "Inès", "f6"), (70000007, "Hugo", "07"), (70000008, "Mila", "")]
+def avatar(code):
+    return (code * 20)[:40] if code else "0" * 40
+amis = "".join('\t\t"%d"\n\t\t{\n\t\t\t"name"\t\t"%s"\n\t\t\t"avatar"\t\t"%s"\n\t\t}\n' % (n, nom, avatar(c)) for n, nom, c in AMIS)
+amis += '\t\t"%d"\n\t\t{\n\t\t\t"name"\t\t"Joueur d\'essai"\n\t\t\t"avatar"\t\t"%s"\n\t\t}\n\t\t"PersonaName"\t\t"Joueur d\'essai"\n' % (COMPTE, "9" * 40)
 (racine / f"userdata/{COMPTE}/config/localconfig.vdf").write_text(
-    '"UserLocalConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n\t\t\t\t"apps"\n\t\t\t\t{\n%s\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n' % apps, encoding="utf-8")
+    '"UserLocalConfigStore"\n{\n\t"friends"\n\t{\n%s\t}\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n\t\t\t\t"apps"\n\t\t\t\t{\n%s\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n' % (amis, apps), encoding="utf-8")
 
 CLES = ["common", "type", "name"]
 corps_apps, corps = [], b""
@@ -81,6 +87,48 @@ try:
         dossier = racine / f"appcache/librarycache/{appid}"
         dossier.mkdir(exist_ok=True)
         im.save(dossier / "library_600x900.jpg", quality=88)
+        if k in (0, 1, 4, 7):
+            hero = Image.new("RGB", (1920, 620))
+            hp = hero.load()
+            for y in range(620):
+                for x in range(0, 1920, 4):
+                    f = 0.6 * y / 619 + 0.4 * x / 1919
+                    c = tuple(int(haut[i] * (1 - f) + bas[i] * f) for i in range(3))
+                    for dx in range(4):
+                        hp[x + dx, y] = c
+            hd = ImageDraw.Draw(hero)
+            for j in range(7):
+                cx, cy, r = 900 + j * 160, 120 + (j * 97) % 380, 60 + (j * 53) % 140
+                hd.ellipse((cx - r, cy - r, cx + r, cy + r), fill=tuple(min(255, int(v * 1.25)) for v in haut))
+            hd.polygon([(0, 620), (500, 330), (900, 520), (1400, 260), (1920, 480), (1920, 620)], fill=bas)
+            sous = dossier / "a1b2c3"
+            sous.mkdir(exist_ok=True)
+            hero.save(sous / "library_hero.jpg", quality=86)
+        if k in (0, 4):
+            try:
+                gros = ImageFont.load_default(size=120)
+            except TypeError:
+                gros = ImageFont.load_default()
+            mots = nom.upper().split()
+            logo = Image.new("RGBA", (1000, 300), (0, 0, 0, 0))
+            ld = ImageDraw.Draw(logo)
+            ld.text((8, 10), mots[0], fill=(255, 255, 255, 255), font=gros, stroke_width=4, stroke_fill=bas)
+            ld.text((8, 150), " ".join(mots[1:]), fill=haut + (255,), font=gros, stroke_width=4, stroke_fill=(0, 0, 0))
+            logo = logo.crop(logo.getbbox())
+            logo.save(dossier / "logo.png")
+    if len(sys.argv) > 2:
+        covers = pathlib.Path(sys.argv[2])
+        covers.mkdir(parents=True, exist_ok=True)
+        for k, (n, nom, code) in enumerate(AMIS):
+            if not code:
+                continue
+            teinte = (k * 0.13 + 0.55) % 1
+            fond = tuple(int(c * 255) for c in colorsys.hsv_to_rgb(teinte, 0.45, 0.8))
+            im = Image.new("RGB", (64, 64), fond)
+            d = ImageDraw.Draw(im)
+            d.ellipse((20, 10, 44, 34), fill=(255, 255, 255))
+            d.ellipse((8, 38, 56, 86), fill=(255, 255, 255))
+            im.save(covers / ("ava_%s.jpg" % avatar(code)), quality=90)
 except ImportError:
     print("Pillow absent : pas de pochettes dessinées (des lettres à la place)")
 print(f"faux Steam prêt dans {racine} : {len(JEUX)} jeux")

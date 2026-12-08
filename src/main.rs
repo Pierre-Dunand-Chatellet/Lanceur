@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
         mpsc, Arc, Mutex,
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -20,6 +20,10 @@ const ACCENTS: [Color32; 2] = [Color32::from_rgb(0x8b, 0x5c, 0xf6), Color32::fro
 const FOND: Color32 = Color32::from_rgb(0x0f, 0x10, 0x12);
 const SURFACE: Color32 = Color32::from_rgb(0x19, 0x1b, 0x1f);
 const DOUX: Color32 = Color32::from_rgb(0xb4, 0xb7, 0xbe);
+const BARRE: Color32 = Color32::from_rgb(0x0a, 0x0b, 0x0d);
+const GRIS_SUR_BLANC: Color32 = Color32::from_rgb(0x5b, 0x5f, 0x68);
+const EN_LIGNE: Color32 = Color32::from_rgb(0x57, 0xcb, 0xde);
+const EN_JEU: Color32 = Color32::from_rgb(0x90, 0xd4, 0x4f);
 const TEX_W: u32 = 200;
 const TEX_H: u32 = 300;
 
@@ -32,6 +36,7 @@ enum Store {
 }
 
 #[derive(Clone, Copy, PartialEq)]
+#[repr(u8)]
 enum Filter {
     All,
     Installed,
@@ -89,11 +94,12 @@ struct Game {
     name: String,
     store: Store,
     installed: bool,
-    family: bool,
     update: bool,
     launch_url: String,
     install_url: String,
     covers: Vec<Src>,
+    hero: Vec<Src>,
+    logo: Vec<Src>,
     last_played: u64,
     playtime: u32,
     dir: Option<PathBuf>,
@@ -103,9 +109,9 @@ struct Game {
 impl Game {
     fn group(&self) -> usize {
         match self.store {
-            Store::Steam => self.family as usize,
-            Store::Epic => 4,
-            Store::Other => 5,
+            Store::Steam => 0,
+            Store::Epic => 1,
+            Store::Other => 2,
         }
     }
 }
@@ -117,18 +123,19 @@ struct State {
     last: HashMap<String, u64>,
     accent: usize,
     card_w: f32,
-    scope: usize,
+    page: usize,
+    tab: usize,
     sort: usize,
     hidden: HashSet<String>,
     on_launch: usize,
     win: Option<[f32; 2]>,
     maximized: bool,
     custom: Vec<(String, String)>,
-    collection: String,
+    api_key: String,
 }
 impl Default for State {
     fn default() -> Self {
-        State { favs: HashSet::new(), last: HashMap::new(), accent: 0, card_w: 170.0, scope: 0, sort: 0, hidden: HashSet::new(), on_launch: 0, win: None, maximized: false, custom: vec![], collection: String::new() }
+        State { favs: HashSet::new(), last: HashMap::new(), accent: 0, card_w: 170.0, page: 0, tab: 0, sort: 2, hidden: HashSet::new(), on_launch: 0, win: None, maximized: false, custom: vec![], api_key: String::new() }
     }
 }
 fn state_path() -> PathBuf {
@@ -216,16 +223,16 @@ fn kv(b: &[u8], o: &mut usize, st: Option<&[String]>) -> Option<V> {
     }
 }
 
-fn steam_owned(root: &Path, extra: &HashSet<u32>) -> Vec<(u32, String)> {
+fn steam_owned(root: &Path) -> Vec<(u32, String)> {
     let (Ok(a), Ok(q)) = (fs::read(root.join("appcache/appinfo.vdf")), fs::read(root.join("appcache/packageinfo.vdf"))) else {
         LIBRARY_UNREADABLE.store(true, Relaxed);
         return vec![];
     };
-    let r = owned_inner(&a, &q, extra);
+    let r = owned_inner(&a, &q);
     LIBRARY_UNREADABLE.store(r.is_none(), Relaxed);
     r.unwrap_or_default()
 }
-fn owned_inner(a: &[u8], q: &[u8], extra: &HashSet<u32>) -> Option<Vec<(u32, String)>> {
+fn owned_inner(a: &[u8], q: &[u8]) -> Option<Vec<(u32, String)>> {
     if u32le(a, 0)? != 0x0756_4429 {
         return None;
     }
@@ -249,7 +256,7 @@ fn owned_inner(a: &[u8], q: &[u8], extra: &HashSet<u32>) -> Option<Vec<(u32, Str
         if let Some(r) = kv(body, &mut p, Some(&st)) {
             let c = r.get("appinfo").unwrap_or(&r).get("common");
             let ty = c.and_then(|c| c.get("type")).and_then(V::s).unwrap_or("").to_lowercase();
-            if let (true, Some(name)) = (ty == "game" || extra.contains(&aid), c.and_then(|c| c.get("name")).and_then(V::s)) {
+            if let (true, Some(name)) = (ty == "game", c.and_then(|c| c.get("name")).and_then(V::s)) {
                 games.insert(aid, name.to_string());
             }
         }
@@ -268,7 +275,7 @@ fn owned_inner(a: &[u8], q: &[u8], extra: &HashSet<u32>) -> Option<Vec<(u32, Str
             owned.extend(ids.iter().filter_map(|(_, v)| v.n()).map(|n| n as u32));
         }
     }
-    let mut out: Vec<_> = games.into_iter().filter(|(id, _)| owned.contains(id) || extra.contains(id)).collect();
+    let mut out: Vec<_> = games.into_iter().filter(|(id, _)| owned.contains(id)).collect();
     out.sort();
     Some(out)
 }
@@ -357,9 +364,18 @@ fn steam_covers(root: &Path, id: &str, dir: Option<&Path>) -> Vec<Src> {
     v.extend(dir.map(|d| Src::Dir(d.to_path_buf())));
     v.extend([cache("header.jpg"), cache("library_header.jpg")]);
     v.push(Src::Url(cdn("header.jpg"), format!("steam_{id}_h.jpg")));
-    v.push(cache("library_hero.jpg"));
-    v.push(Src::Url(cdn("library_hero.jpg"), format!("steam_{id}_hero.jpg")));
+    v.extend(steam_hero(root, id));
     v
+}
+
+fn steam_hero(root: &Path, id: &str) -> Vec<Src> {
+    let url = format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_hero.jpg");
+    vec![Src::Cache(root.to_path_buf(), id.to_string(), "library_hero.jpg"), Src::Url(url, format!("steam_{id}_hero.jpg"))]
+}
+
+fn steam_logo(root: &Path, id: &str) -> Vec<Src> {
+    let url = format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/logo.png");
+    vec![Src::Cache(root.to_path_buf(), id.to_string(), "logo.png"), Src::Url(url, format!("steam_{id}_logo.png"))]
 }
 
 fn steam_user(root: &Path) -> Option<(String, String)> {
@@ -432,87 +448,225 @@ fn parse_playtime(t: &str, out: &mut HashMap<String, (u32, u64)>) {
     }
 }
 
-fn owned_cache() -> PathBuf {
-    plat::cache_dir().join("owned.json")
-}
-fn load_owned() -> Option<HashSet<u32>> {
-    serde_json::from_str(&fs::read_to_string(owned_cache()).ok()?).ok()
+const STEAM64: u64 = 76_561_197_960_265_728;
+
+#[derive(Clone, Default, PartialEq, Debug)]
+struct Friend {
+    id: u64,
+    name: String,
+    avatar: String,
+    state: Option<u8>,
+    game: String,
 }
 
-fn collections() -> Vec<(String, HashSet<u32>)> {
-    let mut out = vec![];
-    let Some(root) = steam_root() else { return out };
-    for u in user_dirs(&root) {
-        let Ok(t) = fs::read_to_string(u.join("config/cloudstorage/cloud-storage-namespace-1.json")) else { continue };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&t) else { continue };
-        for e in v.as_array().into_iter().flatten() {
-            let Some(c) = e[1]["value"].as_str().and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()) else { continue };
-            let ids: HashSet<u32> = c["added"].as_array().into_iter().flatten().filter_map(|x| x.as_u64().map(|n| n as u32)).collect();
-            if let (Some(name), false, false) = (c["name"].as_str(), ids.is_empty(), e[1]["is_deleted"].as_bool().unwrap_or(false)) {
-                out.push((name.to_string(), ids));
+impl Friend {
+    fn status(&self) -> Option<String> {
+        let st = self.state?;
+        Some(match st {
+            0 => "Hors ligne".into(),
+            _ if !self.game.is_empty() => format!("Joue à {}", self.game),
+            2 => "Occupé".into(),
+            3 | 4 => "Absent".into(),
+            _ => "En ligne".into(),
+        })
+    }
+    fn rank(&self) -> u8 {
+        match self.state {
+            None | Some(0) => 3,
+            Some(_) if !self.game.is_empty() => 0,
+            Some(3 | 4) => 2,
+            Some(_) => 1,
+        }
+    }
+    fn online(&self) -> bool {
+        self.rank() < 3
+    }
+    fn avatar_hash(&self) -> Option<&str> {
+        Some(self.avatar.as_str()).filter(|h| h.len() >= 20 && h.chars().all(|c| c.is_ascii_hexdigit()) && !h.trim_matches('0').is_empty())
+    }
+}
+
+fn friend_id(key: &str) -> Option<u64> {
+    if key.is_empty() || !key.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    match key.len() {
+        17 if key.starts_with("7656119") => key.parse().ok(),
+        1..=10 => key.parse::<u32>().ok().filter(|&n| n > 0).map(|n| n as u64 + STEAM64),
+        _ => None,
+    }
+}
+
+fn parse_friends(t: &str, me: u64) -> Vec<Friend> {
+    let mut out: Vec<Friend> = vec![];
+    let (mut stack, mut last): (Vec<String>, String) = (vec![], String::new());
+    for l in t.lines() {
+        let s = l.trim();
+        if s == "{" {
+            stack.push(std::mem::take(&mut last));
+        } else if s == "}" {
+            stack.pop();
+        } else {
+            let q = quoted(s);
+            if q.len() == 1 {
+                last = q[0].clone();
+            } else if q.len() == 2 && stack.len() == 3 && stack[1].eq_ignore_ascii_case("friends") && (q[0] == "name" || q[0] == "avatar") {
+                let Some(id) = friend_id(&stack[2]).filter(|&id| id != me) else { continue };
+                let i = match out.iter().position(|f| f.id == id) {
+                    Some(i) => i,
+                    None => {
+                        out.push(Friend { id, ..Default::default() });
+                        out.len() - 1
+                    }
+                };
+                if q[0] == "name" {
+                    out[i].name = q[1].clone();
+                } else {
+                    out[i].avatar = q[1].clone();
+                }
             }
         }
     }
+    out.retain(|f| !f.name.trim().is_empty());
+    out.sort_by_key(|f| f.name.to_lowercase());
     out
 }
 
-fn coll_name(setting: &str) -> Option<&str> {
-    match setting {
-        "" => Some("Mes jeux"),
-        "-" => None,
-        n => Some(n),
+fn my_id64(root: &Path) -> Option<u64> {
+    steam_id(root)?.parse().ok()
+}
+
+fn local_friends() -> Vec<Friend> {
+    let Some(root) = steam_root() else { return vec![] };
+    let me = my_id64(&root).unwrap_or(0);
+    let mut out: Vec<Friend> = vec![];
+    for u in user_dirs(&root) {
+        if let Ok(b) = fs::read(u.join("config/localconfig.vdf")) {
+            for f in parse_friends(&String::from_utf8_lossy(&b), me) {
+                if !out.iter().any(|o| o.id == f.id) {
+                    out.push(f);
+                }
+            }
+        }
+    }
+    out.sort_by_key(|f| f.name.to_lowercase());
+    out
+}
+
+const CLE_REFUSEE: &str = "Steam a refusé la clé";
+
+fn valid_key(k: &str) -> bool {
+    k.len() == 32 && k.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn curl_get(url: &str) -> Result<String, String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c = plat::quiet(Command::new(plat::curl()).args(["-s", "-m", "15", "-w", "\n%{http_code}", "--config", "-"]))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "curl introuvable".to_string())?;
+    if let Some(mut i) = c.stdin.take() {
+        let _ = i.write_all(format!("url = \"{url}\"\n").as_bytes());
+    }
+    let out = c.wait_with_output().map_err(|e| e.to_string())?;
+    let t = String::from_utf8_lossy(&out.stdout).into_owned();
+    let (body, code) = t.rsplit_once('\n').unwrap_or(("", t.as_str()));
+    match code.trim() {
+        "200" => Ok(body.to_string()),
+        "401" | "403" => Err(format!("{CLE_REFUSEE} : vérifie-la dans les réglages.")),
+        "429" => Err("Steam limite les demandes : nouvel essai dans une minute.".into()),
+        "000" | "" => Err("Steam injoignable (pas de connexion ?)".into()),
+        c => Err(format!("Steam a répondu avec l'erreur {c}.")),
     }
 }
 
-fn collection_owned(setting: &str) -> Option<HashSet<u32>> {
-    let name = coll_name(setting)?;
-    collections().into_iter().find(|c| c.0.eq_ignore_ascii_case(name)).map(|c| c.1)
+fn parse_friend_list(t: &str) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_str(t).unwrap_or_default();
+    v["friendslist"]["friends"].as_array().into_iter().flatten().filter_map(|f| f["steamid"].as_str().map(str::to_string)).filter(|s| friend_id(s).is_some()).collect()
 }
 
-fn fetch_owned(sid: &str) -> Option<HashSet<u32>> {
-    let url = format!("https://steamcommunity.com/profiles/{sid}/games?tab=all&xml=1");
-    let out = plat::quiet(Command::new(plat::curl()).args(["-s", "-L", "-m", "20", &url])).output().ok()?;
-    let t = String::from_utf8_lossy(&out.stdout);
-    if !t.contains("<gamesList>") {
-        return None;
+fn parse_summaries(t: &str) -> Vec<Friend> {
+    let v: serde_json::Value = serde_json::from_str(t).unwrap_or_default();
+    v["response"]["players"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            Some(Friend {
+                id: p["steamid"].as_str()?.parse().ok()?,
+                name: p["personaname"].as_str().unwrap_or("").to_string(),
+                avatar: p["avatarhash"].as_str().unwrap_or("").to_string(),
+                state: Some(p["personastate"].as_u64().unwrap_or(0).min(9) as u8),
+                game: p["gameextrainfo"].as_str().unwrap_or("").to_string(),
+            })
+        })
+        .collect()
+}
+
+fn api_friends(key: &str, me: u64) -> Result<Vec<Friend>, String> {
+    let base = std::env::var("LANCEUR_API").unwrap_or_else(|_| "https://api.steampowered.com".into()) + "/ISteamUser";
+    let ids = parse_friend_list(&curl_get(&format!("{base}/GetFriendList/v1/?key={key}&steamid={me}&relationship=friend"))?);
+    let mut out = vec![];
+    for chunk in ids.chunks(100) {
+        out.extend(parse_summaries(&curl_get(&format!("{base}/GetPlayerSummaries/v2/?key={key}&steamids={}", chunk.join(",")))?));
     }
-    let ids: HashSet<u32> = t.split("<appID>").skip(1).filter_map(|s| s.split('<').next()?.trim().parse().ok()).collect();
-    (!ids.is_empty()).then_some(ids)
+    out.retain(|f| f.id != me);
+    out.sort_by_key(|f| (f.rank(), f.name.to_lowercase()));
+    Ok(out)
 }
 
-fn owned_for(setting: &str) -> Option<HashSet<u32>> {
-    coll_name(setting)?;
-    collection_owned(setting).or_else(load_owned)
+enum FriendsMsg {
+    List(Vec<Friend>, bool),
+    Error(String),
 }
 
-fn spawn_owned(ctx: egui::Context, coll: &str) -> mpsc::Receiver<HashSet<u32>> {
+fn spawn_friends(ctx: egui::Context, key: String, generation: Arc<AtomicUsize>) -> mpsc::Receiver<FriendsMsg> {
     let (tx, rx) = mpsc::channel();
-    if coll_name(coll).is_none() || collection_owned(coll).is_some() {
-        return rx;
-    }
+    let mine = generation.load(Relaxed);
     std::thread::spawn(move || {
-        let Some(sid) = steam_root().and_then(|r| steam_id(&r)) else { return };
-        if let Some(set) = fetch_owned(&sid) {
-            let _ = fs::create_dir_all(plat::cache_dir());
-            let _ = fs::write(owned_cache(), serde_json::to_string(&set).unwrap_or_default());
-            let _ = tx.send(set);
+        let send = |m: FriendsMsg| {
+            let ok = tx.send(m).is_ok();
             ctx.request_repaint();
+            ok
+        };
+        if !send(FriendsMsg::List(local_friends(), false)) || key.is_empty() {
+            return;
+        }
+        if !valid_key(&key) {
+            send(FriendsMsg::Error("Une clé d'API Steam fait 32 caractères (chiffres et lettres de A à F).".into()));
+            return;
+        }
+        let Some(me) = steam_root().and_then(|r| my_id64(&r)) else {
+            send(FriendsMsg::Error("Aucun compte Steam connecté : statut des amis indisponible.".into()));
+            return;
+        };
+        while generation.load(Relaxed) == mine {
+            let (m, stop) = match api_friends(&key, me) {
+                Ok(v) => (FriendsMsg::List(v, true), false),
+                Err(e) => {
+                    let refused = e.starts_with(CLE_REFUSEE);
+                    (FriendsMsg::Error(e), refused)
+                }
+            };
+            if !send(m) || stop {
+                return;
+            }
+            for _ in 0..60 {
+                if generation.load(Relaxed) != mine {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
         }
     });
     rx
 }
 
-fn apply_family(games: &mut [Game], owned: &Option<HashSet<u32>>) {
-    let Some(owned) = owned else { return };
-    for g in games.iter_mut().filter(|g| g.store == Store::Steam && !g.installed) {
-        let id: u32 = g.id.trim_start_matches("steam:").parse().unwrap_or(0);
-        g.family = !owned.contains(&id);
-    }
-}
-
-fn scan_steam(coll: &str) -> Vec<Game> {
+fn scan_steam() -> Vec<Game> {
     let Some(root) = steam_root() else { return vec![] };
-    let me = steam_id(&root).unwrap_or_default();
     let played = steam_playtime(&root);
     let mut libs = vec![];
     if let Ok(t) = fs::read_to_string(root.join("steamapps/libraryfolders.vdf")) {
@@ -535,7 +689,7 @@ fn scan_steam(coll: &str) -> Vec<Game> {
                 continue;
             }
             let Ok(t) = fs::read_to_string(e.path()) else { continue };
-            let (mut id, mut name, mut last, mut dir, mut owner) = (String::new(), String::new(), 0u64, String::new(), String::new());
+            let (mut id, mut name, mut last, mut dir) = (String::new(), String::new(), 0u64, String::new());
             let mut flags = 4u32;
             let mut size = 0u64;
             for l in t.lines() {
@@ -544,7 +698,6 @@ fn scan_steam(coll: &str) -> Vec<Game> {
                     match q[0].as_str() {
                         "StateFlags" => flags = q[1].parse().unwrap_or(4),
                         "SizeOnDisk" => size = q[1].parse().unwrap_or(0),
-                        "LastOwner" => owner = q[1].clone(),
                         "appid" => id = q[1].clone(),
                         "name" => name = q[1].clone(),
                         "installdir" => dir = q[1].clone(),
@@ -564,12 +717,13 @@ fn scan_steam(coll: &str) -> Vec<Game> {
                 Game {
                     id: format!("steam:{id}"),
                     covers: steam_covers(&root, &id, Some(&folder)),
+                    hero: steam_hero(&root, &id),
+                    logo: steam_logo(&root, &id),
                     launch_url: format!("steam://rungameid/{id}"),
                     install_url: format!("steam://install/{id}"),
                     name,
                     store: Store::Steam,
                     installed: true,
-                    family: !owner.is_empty() && !me.is_empty() && owner != me,
                     update: flags != 4,
                     last_played: last.max(lp),
                     playtime: pt,
@@ -580,7 +734,7 @@ fn scan_steam(coll: &str) -> Vec<Game> {
         }
     }
     let skip = ["Test Server", "Dedicated Server", "Playtest", "SDK"];
-    for (aid, name) in steam_owned(&root, &collection_owned(coll).unwrap_or_default()) {
+    for (aid, name) in steam_owned(&root) {
         let key = format!("steam:{aid}");
         if aid == 480 || out.contains_key(&key) || skip.iter().any(|s| name.contains(s)) {
             continue;
@@ -592,6 +746,8 @@ fn scan_steam(coll: &str) -> Vec<Game> {
             Game {
                 id: key,
                 covers: steam_covers(&root, &id, None),
+                hero: steam_hero(&root, &id),
+                logo: steam_logo(&root, &id),
                 launch_url: format!("steam://rungameid/{id}"),
                 install_url: format!("steam://install/{id}"),
                 name,
@@ -757,9 +913,8 @@ fn scan_other(custom: &[(String, String)]) -> Vec<Game> {
     out
 }
 
-fn scan_all(owned: &Option<HashSet<u32>>, custom: &[(String, String)], coll: &str) -> Vec<Game> {
-    let mut g = scan_steam(coll);
-    apply_family(&mut g, owned);
+fn scan_all(custom: &[(String, String)]) -> Vec<Game> {
+    let mut g = scan_steam();
     g.extend(scan_epic());
     g.extend(scan_other(custom));
     g
@@ -833,7 +988,50 @@ fn fit(img: image::DynamicImage, crop: bool) -> image::RgbaImage {
     c
 }
 
-type Job = (String, Vec<Src>);
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Cover,
+    Hero,
+    Logo,
+    Avatar,
+}
+
+struct Job {
+    key: String,
+    srcs: Vec<Src>,
+    fallback: Vec<Src>,
+    kind: Kind,
+}
+
+fn is_hero(s: &Src) -> bool {
+    matches!(s, Src::Url(_, n) if n.contains("hero")) || matches!(s, Src::Cache(_, _, n) if n.contains("hero"))
+}
+
+fn color_image(img: image::RgbaImage) -> ColorImage {
+    ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
+}
+
+fn blurred(img: image::DynamicImage) -> image::RgbaImage {
+    let f = image::imageops::FilterType::Triangle;
+    let small = image::imageops::blur(&img.resize_to_fill(64, 32, f).to_rgba8(), 1.6);
+    image::imageops::resize(&small, 1024, 512, f)
+}
+
+fn process(job: &Job, cache: &Path) -> Option<ColorImage> {
+    let f = image::imageops::FilterType::Triangle;
+    if let Some((img, src)) = job.srcs.iter().find_map(|s| resolve(s, cache).map(|i| (i, s))) {
+        let shrink = |img: image::DynamicImage, w: u32, h: u32| if img.width() > w || img.height() > h { img.resize(w, h, f) } else { img };
+        return Some(match job.kind {
+            Kind::Cover => color_image(fit(img, is_hero(src))),
+            Kind::Hero => color_image(shrink(img, 1920, 1920).to_rgba8()),
+            Kind::Logo => color_image(shrink(img, 960, 480).to_rgba8()),
+            Kind::Avatar => color_image(img.resize_to_fill(64, 64, f).to_rgba8()),
+        });
+    }
+    let img = job.fallback.iter().find_map(|s| resolve(s, cache))?;
+    Some(color_image(blurred(img)))
+}
+
 fn spawn_loader(ctx: egui::Context) -> (mpsc::Sender<Job>, mpsc::Receiver<(String, Option<ColorImage>)>) {
     let cache = plat::cache_dir().join("covers");
     let _ = fs::create_dir_all(&cache);
@@ -844,10 +1042,9 @@ fn spawn_loader(ctx: egui::Context) -> (mpsc::Sender<Job>, mpsc::Receiver<(Strin
         let (tx, ctx, cache, job_rx) = (tx.clone(), ctx.clone(), cache.clone(), job_rx.clone());
         std::thread::spawn(move || loop {
             let job = job_rx.lock().unwrap().recv();
-            let Ok((id, covers)) = job else { return };
-            let found = covers.iter().find_map(|s| resolve(s, &cache).map(|i| (i, matches!(s, Src::Url(_, n) if n.contains("hero")) || matches!(s, Src::Cache(_, _, n) if n.contains("hero")))));
-            let ci = found.map(|(img, crop)| ColorImage::from_rgba_unmultiplied([TEX_W as usize, TEX_H as usize], fit(img, crop).as_raw()));
-            if tx.send((id, ci)).is_err() {
+            let Ok(job) = job else { return };
+            let ci = process(&job, &cache);
+            if tx.send((job.key, ci)).is_err() {
                 return;
             }
             ctx.request_repaint();
@@ -856,18 +1053,23 @@ fn spawn_loader(ctx: egui::Context) -> (mpsc::Sender<Job>, mpsc::Receiver<(Strin
     (job_tx, rx)
 }
 
+const PAGE_JEUX: usize = 0;
+const PAGE_PROFIL: usize = 1;
+const PAGE_REGLAGES: usize = 2;
+const TOUT: usize = 3;
+const BARRE_H: f32 = 76.0;
+const MARGE: f32 = 32.0;
+
 struct App {
     games: Vec<Game>,
     tex: HashMap<String, TextureHandle>,
-    requested: HashSet<String>,
+    requested: HashMap<String, f64>,
+    missing: HashSet<String>,
     jobs: mpsc::Sender<Job>,
     rx: mpsc::Receiver<(String, Option<ColorImage>)>,
-    no_cover: HashSet<String>,
     popup_at_press: bool,
     last_play: Option<(String, f64)>,
-    owned: Option<HashSet<u32>>,
-    owned_rx: mpsc::Receiver<HashSet<u32>>,
-    scan_rx: Option<mpsc::Receiver<(Vec<Game>, Option<HashSet<u32>>)>>,
+    scan_rx: Option<mpsc::Receiver<Vec<Game>>>,
     last_scan: f64,
     was_focused: bool,
     pick_tx: mpsc::Sender<(Pick, String)>,
@@ -881,8 +1083,22 @@ struct App {
     toast: Option<(String, f64)>,
     persona: String,
     avatar: Option<TextureHandle>,
-    colls: Vec<String>,
     diag: Vec<(bool, String)>,
+    friends: Vec<Friend>,
+    friends_live: bool,
+    friends_err: Option<String>,
+    friends_rx: mpsc::Receiver<FriendsMsg>,
+    friends_gen: Arc<AtomicUsize>,
+    friends_open: bool,
+    key_edit: String,
+    view: Option<(usize, usize, String, u8, usize)>,
+}
+
+fn gras() -> egui::FontFamily {
+    egui::FontFamily::Name("gras".into())
+}
+fn titre() -> egui::FontFamily {
+    egui::FontFamily::Name("titre".into())
 }
 
 fn apply_theme(ctx: &egui::Context, accent: Color32) {
@@ -893,6 +1109,30 @@ fn apply_theme(ctx: &egui::Context, accent: Color32) {
     v.selection.bg_fill = accent.gamma_multiply(0.45);
     v.widgets.hovered.bg_stroke.color = accent;
     ctx.set_visuals(v);
+    ctx.all_styles_mut(|s| s.animation_time = 0.0);
+}
+
+fn gradient(p: &egui::Painter, r: egui::Rect, a: Color32, b: Color32, horizontal: bool) {
+    let mut m = egui::Mesh::default();
+    let (tr, bl) = if horizontal { (b, a) } else { (a, b) };
+    m.colored_vertex(r.left_top(), a);
+    m.colored_vertex(r.right_top(), tr);
+    m.colored_vertex(r.right_bottom(), b);
+    m.colored_vertex(r.left_bottom(), bl);
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    p.add(m);
+}
+
+fn cover_uv(tex: Vec2, r: egui::Rect) -> egui::Rect {
+    let (ta, ra) = (tex.x / tex.y.max(1.0), r.width() / r.height().max(1.0));
+    if ta > ra {
+        let w = ra / ta;
+        egui::Rect::from_min_max(egui::pos2((1.0 - w) / 2.0, 0.0), egui::pos2((1.0 + w) / 2.0, 1.0))
+    } else {
+        let h = ta / ra;
+        egui::Rect::from_min_max(egui::pos2(0.0, (1.0 - h) * 0.3), egui::pos2(1.0, (1.0 - h) * 0.3 + h))
+    }
 }
 
 fn draw_star(p: &egui::Painter, c: egui::Pos2, r: f32, filled: bool, col: Color32) {
@@ -908,22 +1148,56 @@ fn draw_star(p: &egui::Painter, c: egui::Pos2, r: f32, filled: bool, col: Color3
             p.add(egui::Shape::convex_polygon(vec![c, pts[i], pts[(i + 1) % 10]], col, egui::Stroke::NONE));
         }
     }
-    p.add(egui::Shape::closed_line(pts, egui::Stroke::new(1.4, col)));
+    p.add(egui::Shape::closed_line(pts, egui::Stroke::new(1.6, col)));
 }
 
-fn draw_refresh(p: &egui::Painter, r: egui::Rect, hover: bool, accent: Color32) {
+fn draw_refresh(p: &egui::Painter, c: egui::Pos2, col: Color32) {
     use std::f32::consts::PI;
-    p.rect_filled(r, 6.0, if hover { Color32::from_white_alpha(22) } else { Color32::from_white_alpha(8) });
-    let col = if hover { accent } else { Color32::from_white_alpha(200) };
-    let (c, rad) = (r.center(), 7.0);
+    let rad = 8.0;
     let at = |a: f32| c + Vec2::new(a.cos(), a.sin()) * rad;
     let pts: Vec<egui::Pos2> = (0..=24).map(|i| at(-PI / 3.0 + i as f32 * (1.5 * PI) / 24.0)).collect();
     let end = *pts.last().unwrap();
-    p.add(egui::Shape::line(pts, egui::Stroke::new(1.8, col)));
+    p.add(egui::Shape::line(pts, egui::Stroke::new(2.0, col)));
     let a = -PI / 3.0 + 1.5 * PI;
     let tan = Vec2::new(-a.sin(), a.cos());
     let n = Vec2::new(a.cos(), a.sin());
-    p.add(egui::Shape::convex_polygon(vec![end + tan * 5.0, end + n * 3.5, end - n * 3.5], col, egui::Stroke::NONE));
+    p.add(egui::Shape::convex_polygon(vec![end + tan * 5.5, end + n * 4.0, end - n * 4.0], col, egui::Stroke::NONE));
+}
+
+fn draw_grid(p: &egui::Painter, c: egui::Pos2, col: Color32) {
+    for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let r = egui::Rect::from_center_size(c + Vec2::new(dx * 5.0, dy * 5.0), Vec2::splat(7.5));
+        p.rect_filled(r, 2.0, col);
+    }
+}
+
+fn draw_person(p: &egui::Painter, c: egui::Pos2, col: Color32) {
+    use std::f32::consts::PI;
+    let s = egui::Stroke::new(2.0, col);
+    p.circle_stroke(c + Vec2::new(0.0, -4.5), 4.2, s);
+    let base = c + Vec2::new(0.0, 10.0);
+    let pts: Vec<egui::Pos2> = (0..=16).map(|i| base + Vec2::angled(PI + i as f32 * PI / 16.0) * Vec2::new(8.0, 7.0)).collect();
+    p.add(egui::Shape::line(pts, s));
+}
+
+fn draw_gear(p: &egui::Painter, c: egui::Pos2, col: Color32) {
+    use std::f32::consts::PI;
+    for k in 0..8 {
+        let d = Vec2::angled(k as f32 * PI / 4.0);
+        p.line_segment([c + d * 6.5, c + d * 9.5], egui::Stroke::new(3.2, col));
+    }
+    p.circle_stroke(c, 6.8, egui::Stroke::new(2.0, col));
+    p.circle_stroke(c, 2.6, egui::Stroke::new(1.8, col));
+}
+
+fn draw_search(p: &egui::Painter, c: egui::Pos2, col: Color32) {
+    let s = egui::Stroke::new(1.8, col);
+    p.circle_stroke(c + Vec2::new(-1.5, -1.5), 5.0, s);
+    p.line_segment([c + Vec2::new(2.2, 2.2), c + Vec2::new(6.0, 6.0)], s);
+}
+
+fn draw_play(p: &egui::Painter, c: egui::Pos2, col: Color32) {
+    p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(-4.0, -6.5), c + Vec2::new(6.5, 0.0), c + Vec2::new(-4.0, 6.5)], col, egui::Stroke::NONE));
 }
 
 fn draw_download(p: &egui::Painter, c: egui::Pos2, col: Color32) {
@@ -934,6 +1208,90 @@ fn draw_download(p: &egui::Painter, c: egui::Pos2, col: Color32) {
     p.line_segment([c + Vec2::new(-8.0, 0.0), c + Vec2::new(0.0, 8.0)], s);
     p.line_segment([c + Vec2::new(8.0, 0.0), c + Vec2::new(0.0, 8.0)], s);
     p.line_segment([c + Vec2::new(-9.0, 13.0), c + Vec2::new(9.0, 13.0)], s);
+}
+
+fn nav_button(ui: &mut egui::Ui, active: bool, tip: &str, draw: fn(&egui::Painter, egui::Pos2, Color32)) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
+    let p = ui.painter();
+    if active {
+        p.rect_filled(r, 12.0, Color32::WHITE);
+    } else if resp.hovered() {
+        p.rect_filled(r, 12.0, Color32::from_white_alpha(20));
+    }
+    let col = if active {
+        FOND
+    } else if resp.hovered() {
+        Color32::WHITE
+    } else {
+        DOUX
+    };
+    draw(p, r.center(), col);
+    resp.on_hover_text(tip)
+}
+
+fn pill(ui: &mut egui::Ui, label: &str, count: Option<usize>, active: bool, idle: Color32) -> egui::Response {
+    let lg = ui.painter().layout_no_wrap(label.to_string(), FontId::new(14.0, gras()), if active { FOND } else { Color32::WHITE });
+    let cg = count.map(|c| ui.painter().layout_no_wrap(c.to_string(), FontId::proportional(13.0), if active { GRIS_SUR_BLANC } else { DOUX }));
+    let w = 32.0 + lg.size().x + cg.as_ref().map_or(0.0, |g| 7.0 + g.size().x);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+    let fill = if active {
+        Color32::WHITE
+    } else if resp.hovered() {
+        Color32::from_white_alpha(30)
+    } else {
+        idle
+    };
+    let p = ui.painter();
+    p.rect_filled(r, 17.0, fill);
+    let x = r.min.x + 16.0;
+    let lw = lg.size().x;
+    p.galley(egui::pos2(x, r.center().y - lg.size().y / 2.0), lg, Color32::WHITE);
+    if let Some(g) = cg {
+        p.galley(egui::pos2(x + lw + 7.0, r.center().y - g.size().y / 2.0), g, DOUX);
+    }
+    resp
+}
+
+fn one_line(p: &egui::Painter, text: &str, font: FontId, col: Color32, w: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), font, col, w.max(10.0));
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    p.layout_job(job)
+}
+
+fn placeholder(name: &str) -> Color32 {
+    let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+    Color32::from_rgb(40 + (h % 40) as u8, 44 + ((h >> 8) % 40) as u8, 60 + ((h >> 16) % 50) as u8)
+}
+
+fn fmt_go(size: u64) -> String {
+    format!("{:.1} Go", size as f64 / 1e9).replace('.', ",")
+}
+
+fn cap(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
+fn section_title(ui: &mut egui::Ui, t: &str, count: Option<usize>) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(t).font(FontId::new(20.0, gras())).color(Color32::WHITE));
+        if let Some(n) = count {
+            ui.label(RichText::new(n.to_string()).size(16.0).color(DOUX));
+        }
+    });
+}
+
+fn round_image(ui: &egui::Ui, tex: Option<&TextureHandle>, r: egui::Rect, name: &str) {
+    match tex {
+        Some(t) => egui::Image::new(t).corner_radius(r.width() / 2.0).paint_at(ui, r),
+        None => {
+            let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
+            ui.painter().circle_filled(r.center(), r.width() / 2.0, Color32::from_rgb(50 + (h % 50) as u8, 50 + ((h >> 8) % 40) as u8, 70 + ((h >> 16) % 50) as u8));
+            let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, initial, FontId::new(r.width() * 0.45, gras()), Color32::WHITE);
+        }
+    }
 }
 
 impl App {
@@ -948,39 +1306,39 @@ impl App {
             ajouter("schibsted-titre", include_bytes!("../assets/fonts/SchibstedGrotesk-ExtraBold.ttf"));
             let repli = fonts.families[&egui::FontFamily::Proportional].clone();
             fonts.families.get_mut(&egui::FontFamily::Proportional).unwrap().insert(0, "schibsted".into());
-            fonts.families.insert(egui::FontFamily::Name("gras".into()), std::iter::once("schibsted-gras".to_string()).chain(repli.clone()).collect());
-            fonts.families.insert(egui::FontFamily::Name("titre".into()), std::iter::once("schibsted-titre".to_string()).chain(repli).collect());
+            fonts.families.insert(gras(), std::iter::once("schibsted-gras".to_string()).chain(repli.clone()).collect());
+            fonts.families.insert(titre(), std::iter::once("schibsted-titre".to_string()).chain(repli).collect());
             cc.egui_ctx.set_fonts(fonts);
         }
         let mut st = load_state();
-        st.scope = st.scope.min(5);
+        st.page = st.page.min(2);
+        st.tab = st.tab.min(3);
         st.sort = st.sort.min(2);
         st.on_launch = st.on_launch.min(2);
         st.accent = st.accent.min(ACCENTS.len() - 1);
         st.card_w = if st.card_w.is_finite() { st.card_w.clamp(120.0, 260.0) } else { 170.0 };
         cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
         apply_theme(&cc.egui_ctx, ACCENTS[st.accent]);
-        let owned = owned_for(&st.collection);
-        let games = scan_all(&owned, &st.custom, &st.collection);
+        let games = scan_all(&st.custom);
         let (jobs, rx) = spawn_loader(cc.egui_ctx.clone());
-        let owned_rx = spawn_owned(cc.egui_ctx.clone(), &st.collection);
         let (pick_tx, pick_rx) = mpsc::channel();
         let (persona, avatar) = steam_profile();
         let avatar = avatar.and_then(|p| open_image(&p)).map(|i| {
             let i = i.to_rgba8();
-            cc.egui_ctx.load_texture("avatar", ColorImage::from_rgba_unmultiplied([i.width() as usize, i.height() as usize], i.as_raw()), egui::TextureOptions::LINEAR)
+            cc.egui_ctx.load_texture("avatar", color_image(i), egui::TextureOptions::LINEAR)
         });
+        let friends_gen = Arc::new(AtomicUsize::new(0));
+        let friends_rx = spawn_friends(cc.egui_ctx.clone(), st.api_key.clone(), friends_gen.clone());
+        let key_edit = st.api_key.clone();
         let mut app = App {
             games,
             tex: HashMap::new(),
-            requested: HashSet::new(),
+            requested: HashMap::new(),
+            missing: HashSet::new(),
             jobs,
             rx,
-            no_cover: HashSet::new(),
             popup_at_press: false,
             last_play: None,
-            owned,
-            owned_rx,
             scan_rx: None,
             last_scan: 0.0,
             was_focused: true,
@@ -995,18 +1353,24 @@ impl App {
             toast: None,
             persona,
             avatar,
-            colls: vec![],
             diag: vec![],
+            friends: vec![],
+            friends_live: false,
+            friends_err: None,
+            friends_rx,
+            friends_gen,
+            friends_open: false,
+            key_edit,
+            view: None,
         };
-        app.refresh_diag();
+        app.diag = setup_lines();
         app
     }
 
-    fn refresh_diag(&mut self) {
-        self.colls = collections().into_iter().map(|c| c.0).collect();
-        self.colls.sort();
-        self.colls.dedup();
-        self.diag = setup_lines();
+    fn restart_friends(&mut self, ctx: &egui::Context) {
+        self.friends_gen.fetch_add(1, Relaxed);
+        self.friends_err = None;
+        self.friends_rx = spawn_friends(ctx.clone(), self.st.api_key.clone(), self.friends_gen.clone());
     }
 
     fn rescan(&mut self, ctx: &egui::Context) {
@@ -1014,17 +1378,61 @@ impl App {
             return;
         }
         let (tx, rx) = mpsc::channel();
-        let (coll, custom, ctx) = (self.st.collection.clone(), self.st.custom.clone(), ctx.clone());
+        let (custom, ctx2) = (self.st.custom.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let owned = owned_for(&coll);
-            let _ = tx.send((scan_all(&owned, &custom, &coll), owned));
-            ctx.request_repaint();
+            let _ = tx.send(scan_all(&custom));
+            ctx2.request_repaint();
         });
         self.scan_rx = Some(rx);
+        self.restart_friends(ctx);
     }
 
     fn toast(&mut self, ctx: &egui::Context, text: String) {
         self.toast = Some((text, ctx.input(|i| i.time) + 3.0));
+    }
+
+    fn image(&mut self, now: f64, key: String, kind: Kind, srcs: impl FnOnce() -> (Vec<Src>, Vec<Src>)) -> Option<TextureHandle> {
+        if let Some(t) = self.tex.get(&key) {
+            return Some(t.clone());
+        }
+        if !self.requested.contains_key(&key) && !self.missing.contains(&key) {
+            let (srcs, fallback) = srcs();
+            if srcs.is_empty() && fallback.is_empty() {
+                self.missing.insert(key);
+            } else {
+                self.requested.insert(key.clone(), now);
+                let _ = self.jobs.send(Job { key, srcs, fallback, kind });
+            }
+        }
+        None
+    }
+
+    fn cover_srcs(g: &Game) -> Vec<Src> {
+        let mut srcs = vec![Src::File(custom_cover(&g.id))];
+        srcs.extend(g.covers.iter().cloned());
+        srcs
+    }
+
+    fn cover(&mut self, now: f64, i: usize) -> Option<TextureHandle> {
+        let g = &self.games[i];
+        let (id, srcs) = (g.id.clone(), Self::cover_srcs(g));
+        self.image(now, id, Kind::Cover, || (srcs, vec![]))
+    }
+
+    fn forget(&mut self, key: &str) {
+        self.tex.remove(key);
+        self.requested.remove(key);
+        self.missing.remove(key);
+    }
+
+    fn forget_game(&mut self, id: &str) {
+        for k in [id.to_string(), format!("hero:{id}")] {
+            self.forget(&k);
+        }
+    }
+
+    fn last(&self, g: &Game) -> u64 {
+        g.last_played.max(*self.st.last.get(&g.id).unwrap_or(&0))
     }
 
     fn act(&mut self, ctx: &egui::Context, i: usize, a: Act) {
@@ -1059,12 +1467,10 @@ impl App {
                     self.toast(ctx, format!("{} masqué (filtre « Masqués » pour le retrouver)", g.name));
                 }
             }
-            Act::Folder => {
-                match g.dir.as_deref().map(backslashes).filter(|d| d.is_dir()) {
-                    Some(d) => plat::open(&d.to_string_lossy()),
-                    None => self.toast(ctx, format!("Dossier de {} introuvable", g.name)),
-                }
-            }
+            Act::Folder => match g.dir.as_deref().map(backslashes).filter(|d| d.is_dir()) {
+                Some(d) => plat::open(&d.to_string_lossy()),
+                None => self.toast(ctx, format!("Dossier de {} introuvable", g.name)),
+            },
             Act::StorePage => match g.store {
                 Store::Steam => open_url(&format!("steam://store/{steam_id}")),
                 _ => {
@@ -1076,105 +1482,17 @@ impl App {
             Act::Cover => pick_file(Pick::Cover(g.id), self.pick_tx.clone(), ctx.clone()),
             Act::CoverReset => {
                 let _ = fs::remove_file(custom_cover(&g.id));
-                self.tex.remove(&g.id);
-                self.requested.remove(&g.id);
-                self.no_cover.remove(&g.id);
+                self.forget_game(&g.id);
             }
         }
         save_state(&self.st);
     }
 
-    fn card(&mut self, ui: &mut egui::Ui, i: usize, w: f32, accent: Color32, selected: bool) {
+    fn game_menu(&self, resp: &egui::Response, i: usize) -> Option<Act> {
         let g = &self.games[i];
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, w * 1.5), Sense::click());
-        if selected && self.sel_moved {
-            ui.scroll_to_rect(rect.expand(20.0), None);
-            self.sel_moved = false;
-        }
-        if !ui.is_rect_visible(rect) {
-            return;
-        }
         let fav = self.st.favs.contains(&g.id);
-        let star_rect = egui::Rect::from_center_size(rect.right_top() + Vec2::new(-18.0, 18.0), Vec2::splat(26.0));
-        let star = ui.interact(star_rect, egui::Id::unique(("star", &g.id)), Sense::click());
-        let over = resp.hovered() || star.hovered();
-        let p = ui.painter_at(rect);
-        let r = 10.0;
-        match self.tex.get(&g.id) {
-            Some(t) => {
-                egui::Image::new(t).corner_radius(r).paint_at(ui, rect);
-            }
-            None => {
-                if self.requested.insert(g.id.clone()) {
-                    let mut srcs = vec![Src::File(custom_cover(&g.id))];
-                    srcs.extend(g.covers.iter().cloned());
-                    let _ = self.jobs.send((g.id.clone(), srcs));
-                }
-                let h = g.name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
-                let c = Color32::from_rgb(40 + (h % 40) as u8, 44 + ((h >> 8) % 40) as u8, 60 + ((h >> 16) % 50) as u8);
-                p.rect_filled(rect, r, c);
-                let initial = g.name.chars().next().unwrap_or('?').to_uppercase().to_string();
-                p.text(rect.center() - Vec2::new(0.0, w * 0.12), egui::Align2::CENTER_CENTER, initial, FontId::proportional(w * 0.4), Color32::from_white_alpha(40));
-            }
-        }
-        if !g.installed {
-            p.rect_filled(rect, r, Color32::from_black_alpha(if over { 90 } else { 120 }));
-            if over {
-                draw_download(&p, rect.center() - Vec2::new(0.0, 20.0), accent);
-            }
-        }
-        let mut job = egui::text::LayoutJob::simple(g.name.clone(), FontId::proportional(13.0), Color32::WHITE, w - 16.0);
-        job.wrap.max_rows = 2;
-        let galley = p.layout_job(job);
-        let band = egui::Rect::from_min_max(egui::pos2(rect.min.x, rect.max.y - galley.size().y - 30.0), rect.max);
-        p.rect_filled(band, egui::CornerRadius { nw: 0, ne: 0, sw: r as u8, se: r as u8 }, Color32::from_black_alpha(190));
-        p.galley(band.min + Vec2::new(8.0, 7.0), galley, Color32::WHITE);
-        let mut tag = match g.store {
-            Store::Steam => "Steam",
-            Store::Epic => "Epic",
-            Store::Other => "Autre",
-        }
-        .to_string();
-        if g.family {
-            tag += ", famille";
-        }
-        if g.update {
-            tag += ", mise à jour";
-        }
-        if g.playtime > 0 {
-            tag += &format!(", {}", fmt_time(g.playtime));
-        }
-        p.text(egui::pos2(rect.min.x + 8.0, rect.max.y - 11.0), egui::Align2::LEFT_CENTER, tag, FontId::proportional(11.5), DOUX);
-        if fav || over {
-            p.circle_filled(star_rect.center(), 13.0, Color32::from_black_alpha(if star.hovered() { 220 } else { 150 }));
-            draw_star(&p, star_rect.center(), 8.0, fav, if fav { accent } else { Color32::from_white_alpha(if star.hovered() { 255 } else { 190 }) });
-        }
-        let stroke = if selected {
-            egui::Stroke::new(3.0, Color32::WHITE)
-        } else if over {
-            egui::Stroke::new(2.0, accent)
-        } else {
-            egui::Stroke::new(1.0, Color32::from_white_alpha(14))
-        };
-        p.rect_stroke(rect, r, stroke, egui::StrokeKind::Inside);
-        let verb = if g.installed { "Lancer" } else { "Installer" };
-        let mut tip = match (g.installed, g.update) {
-            (false, _) => "Installer (ouvre Steam / Epic)".to_string(),
-            (true, true) => "Lancer (Steam fera d'abord la mise à jour)".to_string(),
-            (true, false) => "Lancer".to_string(),
-        };
-        let last = g.last_played.max(*self.st.last.get(&g.id).unwrap_or(&0));
-        if last > 0 {
-            tip += &format!("\nDernier lancement : {}", fmt_ago(last));
-        }
-        if g.size > 0 {
-            tip += &format!("\n{} Go sur le disque", format!("{:.1}", g.size as f64 / 1e9).replace('.', ","));
-        }
-        tip += "\nClic droit : plus d'actions";
-        resp.clone().on_hover_text(tip);
-
-        let mut act = None;
         let hidden = self.st.hidden.contains(&g.id);
+        let mut act = None;
         resp.context_menu(|ui| {
             let has_custom = custom_cover(&g.id).exists();
             let mut item = |ui: &mut egui::Ui, label: &str, a: Act| {
@@ -1183,7 +1501,7 @@ impl App {
                     ui.close();
                 }
             };
-            item(ui, verb, Act::Play);
+            item(ui, if g.installed { "Lancer" } else { "Installer" }, Act::Play);
             item(ui, if fav { "Retirer des favoris" } else { "Ajouter aux favoris" }, Act::Fav);
             ui.separator();
             if g.dir.is_some() {
@@ -1202,264 +1520,603 @@ impl App {
                 item(ui, "Désinstaller…", Act::Uninstall);
             }
         });
+        act
+    }
+
+    fn card(&mut self, ui: &mut egui::Ui, i: usize, w: f32, accent: Color32, selected: bool, show_store: bool) -> Option<Act> {
+        let now_t = ui.input(|i| i.time);
+        let cover_h = (w * 1.5).round();
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, cover_h + 48.0), Sense::click());
+        if selected && self.sel_moved {
+            ui.scroll_to_rect_animation(rect.expand2(Vec2::new(0.0, 16.0)).with_min_y(rect.min.y - BARRE_H - 16.0), None, egui::style::ScrollAnimation::none());
+            self.sel_moved = false;
+        }
+        if !ui.is_rect_visible(rect) {
+            return None;
+        }
+        let tex = self.cover(now_t, i);
+        let g = &self.games[i];
+        let cover = egui::Rect::from_min_size(rect.min, Vec2::new(w, cover_h));
+        let fav = self.st.favs.contains(&g.id);
+        let star_rect = egui::Rect::from_center_size(cover.right_top() + Vec2::new(-18.0, 18.0), Vec2::splat(26.0));
+        let star = ui.interact(star_rect, egui::Id::unique(("star", &g.id)), Sense::click());
+        let over = resp.hovered() || star.hovered();
+        let p = ui.painter();
+        let r = 12.0;
+        match &tex {
+            Some(t) => egui::Image::new(t).corner_radius(r).paint_at(ui, cover),
+            None => {
+                p.rect_filled(cover, r, placeholder(&g.name));
+                let initial = g.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+                p.text(cover.center(), egui::Align2::CENTER_CENTER, initial, FontId::proportional(w * 0.4), Color32::from_white_alpha(50));
+            }
+        }
+        if !g.installed {
+            p.rect_filled(cover, r, Color32::from_black_alpha(if over { 90 } else { 130 }));
+            if over {
+                draw_download(p, cover.center(), accent);
+            }
+        }
+        if fav || over {
+            p.circle_filled(star_rect.center(), 13.0, Color32::from_black_alpha(if star.hovered() { 220 } else { 160 }));
+            draw_star(p, star_rect.center(), 8.0, fav, if fav { accent } else { Color32::from_white_alpha(if star.hovered() { 255 } else { 200 }) });
+        }
+        if selected {
+            p.rect_stroke(cover, r, egui::Stroke::new(3.0, Color32::WHITE), egui::StrokeKind::Outside);
+        } else if over {
+            p.rect_stroke(cover, r, egui::Stroke::new(2.0, accent), egui::StrokeKind::Outside);
+        } else {
+            p.rect_stroke(cover, r, egui::Stroke::new(1.0, Color32::from_white_alpha(14)), egui::StrokeKind::Inside);
+        }
+        let name = one_line(p, &g.name, FontId::new(14.0, gras()), Color32::WHITE, w - 2.0);
+        p.galley(egui::pos2(rect.min.x + 1.0, cover.max.y + 9.0), name, Color32::WHITE);
+        let mut parts: Vec<String> = vec![];
+        if show_store {
+            parts.push(
+                match g.store {
+                    Store::Steam => "Steam",
+                    Store::Epic => "Epic",
+                    Store::Other => "Autre",
+                }
+                .into(),
+            );
+        }
+        if g.update {
+            parts.push("Mise à jour".into());
+        }
+        if g.playtime > 0 {
+            parts.push(fmt_time(g.playtime));
+        } else if g.installed && g.store == Store::Steam && self.last(g) == 0 {
+            parts.push("Jamais lancé".into());
+        }
+        let sub = one_line(p, &parts.join(" · "), FontId::proportional(12.5), DOUX, w - 2.0);
+        p.galley(egui::pos2(rect.min.x + 1.0, cover.max.y + 28.0), sub, DOUX);
+
+        let mut tip = match (g.installed, g.update) {
+            (false, _) => "Installer (ouvre Steam / Epic)".to_string(),
+            (true, true) => "Lancer (Steam fera d'abord la mise à jour)".to_string(),
+            (true, false) => "Lancer".to_string(),
+        };
+        let last = self.last(g);
+        if last > 0 {
+            tip += &format!("\nDernier lancement : {}", fmt_ago(last));
+        }
+        if g.size > 0 {
+            tip += &format!("\n{} sur le disque", fmt_go(g.size));
+        }
+        tip += "\nClic droit : plus d'actions";
+        let resp = resp.on_hover_text(tip);
+        let mut act = self.game_menu(&resp, i);
         if self.popup_at_press {
         } else if star.clicked() {
             act = Some(Act::Fav);
         } else if resp.clicked() {
             act = Some(Act::Play);
         }
-        if let Some(a) = act {
-            let ctx = ui.ctx().clone();
-            self.act(&ctx, i, a);
-        }
+        act
     }
 
-    fn vedette(&mut self, ui: &mut egui::Ui, i: usize) -> bool {
+    fn hero(&mut self, ui: &mut egui::Ui, i: usize, h: f32, accent: Color32, now_t: f64) -> Option<Act> {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), Sense::click());
         let g = self.games[i].clone();
-        if !self.tex.contains_key(&g.id) && self.requested.insert(g.id.clone()) {
-            let mut srcs = vec![Src::File(custom_cover(&g.id))];
-            srcs.extend(g.covers.iter().cloned());
-            let _ = self.jobs.send((g.id.clone(), srcs));
+        let hero = self.image(now_t, format!("hero:{}", g.id), Kind::Hero, || (g.hero.clone(), Self::cover_srcs(&g)));
+        let logo = self.image(now_t, format!("logo:{}", g.id), Kind::Logo, || (g.logo.clone(), vec![]));
+        let logo_key = format!("logo:{}", g.id);
+        let logo_wait = self.requested.get(&logo_key).is_some_and(|t| now_t - t < 1.5) && !self.missing.contains(&logo_key);
+        if logo.is_none() && logo_wait {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(1600));
         }
-        let mut jouer = false;
-        egui::Frame::new().fill(SURFACE).corner_radius(14.0).inner_margin(20.0).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                let taille = Vec2::new(170.0, 255.0);
-                match self.tex.get(&g.id) {
-                    Some(t) => {
-                        ui.add(egui::Image::new(t).fit_to_exact_size(taille).corner_radius(10.0));
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 0.0, SURFACE);
+        match &hero {
+            Some(t) => egui::Image::new(t).uv(cover_uv(t.size_vec2(), rect)).paint_at(ui, rect),
+            None => gradient(&p, rect, SURFACE, placeholder(&g.name), true),
+        }
+        let w = rect.width();
+        let text_w = (w * 0.55).clamp(320.0, 600.0);
+        let plateau = rect.min.x + MARGE + text_w;
+        let ombre = FOND.gamma_multiply(0.86);
+        p.rect_filled(egui::Rect::from_min_max(rect.min, egui::pos2(plateau, rect.max.y)), 0.0, ombre);
+        gradient(&p, egui::Rect::from_min_max(egui::pos2(plateau, rect.min.y), egui::pos2(plateau + w * 0.3, rect.max.y)), ombre, Color32::TRANSPARENT, true);
+        gradient(&p, egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + 120.0)), FOND.gamma_multiply(0.7), Color32::TRANSPARENT, false);
+        gradient(&p, egui::Rect::from_min_max(egui::pos2(rect.min.x, rect.max.y - h * 0.55), rect.max), Color32::TRANSPARENT, FOND, false);
+
+        let x0 = rect.min.x + MARGE;
+        let small = h < 400.0;
+        let btn_h = 46.0;
+        let btn_y = rect.max.y - (if small { 30.0 } else { 44.0 }) - btn_h;
+        let last = self.last(&g);
+        let mut info: Vec<String> = vec![];
+        if g.playtime > 0 {
+            info.push(format!("{} de jeu", fmt_time(g.playtime)));
+        }
+        if last > 0 {
+            info.push(format!("Lancé {}", fmt_ago(last)));
+        }
+        if g.size > 0 {
+            info.push(fmt_go(g.size));
+        }
+        let info_g = one_line(&p, &info.join("  ·  "), FontId::proportional(16.0), DOUX, text_w);
+        let info_y = btn_y - 20.0 - info_g.size().y;
+        let title_bottom = info_y - 12.0;
+        let max_logo = Vec2::new(text_w.min(440.0), (h * 0.3).clamp(80.0, 150.0));
+        let title_top = match (&logo, logo_wait) {
+            (Some(t), _) => {
+                let s = t.size_vec2();
+                let k = (max_logo.x / s.x).min(max_logo.y / s.y);
+                let r = egui::Rect::from_min_size(egui::pos2(x0, title_bottom - s.y * k), s * k);
+                egui::Image::new(t).paint_at(ui, r);
+                r.min.y
+            }
+            (None, true) => title_bottom - max_logo.y,
+            (None, false) => {
+                let mut job = egui::text::LayoutJob::simple(g.name.clone(), FontId::new(if small { 40.0 } else { 52.0 }, titre()), Color32::WHITE, text_w);
+                job.wrap.max_rows = 2;
+                let galley = p.layout_job(job);
+                let top = title_bottom - galley.size().y;
+                p.galley(egui::pos2(x0, top), galley, Color32::WHITE);
+                top
+            }
+        };
+        let label = if last > 0 { "Dernier lancé" } else { "Le plus joué" };
+        p.text(egui::pos2(x0, title_top - 12.0), egui::Align2::LEFT_BOTTOM, label, FontId::new(15.0, gras()), Color32::WHITE);
+        p.galley(egui::pos2(x0, info_y), info_g, DOUX);
+
+        let mut act = self.game_menu(&resp, i);
+        let jouer_r = egui::Rect::from_min_size(egui::pos2(x0, btn_y), Vec2::new(150.0, btn_h));
+        let jouer = ui.interact(jouer_r, egui::Id::unique("hero-jouer"), Sense::click());
+        p.rect_filled(jouer_r, btn_h / 2.0, if jouer.hovered() { Color32::from_gray(225) } else { Color32::WHITE });
+        let tg = p.layout_no_wrap(if g.installed { "Jouer" } else { "Installer" }.into(), FontId::new(17.0, gras()), FOND);
+        let tx = jouer_r.center().x - (tg.size().x + 20.0) / 2.0;
+        draw_play(&p, egui::pos2(tx + 6.0, jouer_r.center().y), FOND);
+        p.galley(egui::pos2(tx + 20.0, jouer_r.center().y - tg.size().y / 2.0), tg, FOND);
+
+        let fav = self.st.favs.contains(&g.id);
+        let fav_r = egui::Rect::from_min_size(egui::pos2(jouer_r.max.x + 12.0, btn_y), Vec2::new(136.0, btn_h));
+        let favb = ui.interact(fav_r, egui::Id::unique("hero-fav"), Sense::click());
+        p.rect_filled(fav_r, btn_h / 2.0, Color32::from_white_alpha(if favb.hovered() { 46 } else { 28 }));
+        p.rect_stroke(fav_r, btn_h / 2.0, egui::Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Inside);
+        let fg = p.layout_no_wrap("Favori".into(), FontId::new(16.0, gras()), Color32::WHITE);
+        let fx = fav_r.center().x - (fg.size().x + 24.0) / 2.0;
+        draw_star(&p, egui::pos2(fx + 8.0, fav_r.center().y), 8.0, fav, if fav { accent } else { Color32::WHITE });
+        p.galley(egui::pos2(fx + 24.0, fav_r.center().y - fg.size().y / 2.0), fg, Color32::WHITE);
+        let favb = favb.on_hover_text(if fav { "Retirer des favoris" } else { "Ajouter aux favoris" });
+        if !self.popup_at_press {
+            if jouer.clicked() {
+                act = Some(Act::Play);
+            } else if favb.clicked() {
+                act = Some(Act::Fav);
+            }
+        }
+        act
+    }
+
+    fn friend_avatar(&mut self, now_t: f64, f: &Friend) -> Option<TextureHandle> {
+        let hash = f.avatar_hash()?.to_string();
+        self.image(now_t, format!("ava:{hash}"), Kind::Avatar, || (vec![Src::Url(format!("https://avatars.steamstatic.com/{hash}_medium.jpg"), format!("ava_{hash}.jpg"))], vec![]))
+    }
+
+    fn friends_row(&mut self, ui: &mut egui::Ui, now_t: f64, bg: Color32) -> Option<egui::Rect> {
+        if self.friends.is_empty() {
+            return None;
+        }
+        let shown: Vec<Friend> = self.friends.iter().take(5).cloned().collect();
+        let more = self.friends.len() - shown.len();
+        let (size, step) = (32.0, 24.0);
+        let more_g = (more > 0).then(|| ui.painter().layout_no_wrap(format!("+{more}"), FontId::new(13.0, gras()), Color32::WHITE));
+        let w = size + step * (shown.len() - 1) as f32 + more_g.as_ref().map_or(0.0, |g| g.size().x + 26.0);
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(w + 12.0, 42.0), Sense::click());
+        ui.painter().rect_filled(r, 21.0, if resp.hovered() || self.friends_open { Color32::from_rgb(0x2a, 0x2d, 0x33) } else { bg });
+        let mut x = r.min.x + 6.0;
+        for f in &shown {
+            let c = egui::Rect::from_min_size(egui::pos2(x, r.center().y - size / 2.0), Vec2::splat(size));
+            let tex = self.friend_avatar(now_t, f);
+            ui.painter().circle_filled(c.center(), size / 2.0 + 2.0, Color32::from_rgb(0x1f, 0x21, 0x26));
+            round_image(ui, tex.as_ref(), c, &f.name);
+            if f.online() {
+                let d = c.right_bottom() - Vec2::splat(4.0);
+                ui.painter().circle_filled(d, 5.0, FOND);
+                ui.painter().circle_filled(d, 3.5, if f.game.is_empty() { EN_LIGNE } else { EN_JEU });
+            }
+            x += step;
+        }
+        if let Some(g) = more_g {
+            let y = r.center().y - g.size().y / 2.0;
+            ui.painter().galley(egui::pos2(x + size - step + 10.0, y), g, Color32::WHITE);
+        }
+        let tip = if self.friends_live {
+            let online = self.friends.iter().filter(|f| f.online()).count();
+            format!("{} amis, {online} en ligne", self.friends.len())
+        } else {
+            format!("{} amis Steam", self.friends.len())
+        };
+        if resp.on_hover_text(tip).clicked() {
+            self.friends_open = !self.friends_open;
+        }
+        Some(r)
+    }
+
+    fn friends_panel(&mut self, ctx: &egui::Context, anchor: egui::Rect, now_t: f64) -> Option<egui::Rect> {
+        let width = 300.0;
+        let pos = egui::pos2((anchor.max.x - width).max(70.0), anchor.max.y + 8.0);
+        let friends = self.friends.clone();
+        let mut go_settings = false;
+        let r = egui::Area::new(egui::Id::unique("panneau-amis")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+            egui::Frame::new().fill(SURFACE).corner_radius(16.0).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(22))).inner_margin(16.0).show(ui, |ui| {
+                ui.set_width(width - 32.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Amis").font(FontId::new(18.0, gras())).color(Color32::WHITE));
+                    ui.label(RichText::new(friends.len().to_string()).size(15.0).color(DOUX));
+                    if self.friends_live {
+                        let online = friends.iter().filter(|f| f.online()).count();
+                        ui.label(RichText::new(format!("· {online} en ligne")).size(13.0).color(DOUX));
                     }
-                    None => {
-                        let (r, _) = ui.allocate_exact_size(taille, Sense::hover());
-                        ui.painter().rect_filled(r, 10.0, Color32::from_rgb(0x2a, 0x2d, 0x33));
-                    }
-                }
-                ui.add_space(24.0);
-                ui.vertical(|ui| {
-                    ui.add_space(40.0);
-                    let last = g.last_played.max(*self.st.last.get(&g.id).unwrap_or(&0));
-                    ui.label(RichText::new(if last > 0 { "Dernier lancé" } else { "Le plus joué" }).size(15.0).color(DOUX));
-                    ui.label(RichText::new(&g.name).font(FontId::new(46.0, egui::FontFamily::Name("titre".into()))).color(Color32::WHITE));
-                    let info = match (g.playtime > 0, last > 0) {
-                        (true, true) => format!("{} de jeu, lancé {}", fmt_time(g.playtime), fmt_ago(last)),
-                        (true, false) => format!("{} de jeu", fmt_time(g.playtime)),
-                        (false, _) => format!("Lancé {}", fmt_ago(last)),
-                    };
-                    ui.label(RichText::new(info).size(16.0).color(DOUX));
-                    ui.add_space(16.0);
-                    let bouton = egui::Button::new(RichText::new("Jouer").font(FontId::new(18.0, egui::FontFamily::Name("gras".into()))).color(FOND))
-                        .fill(Color32::WHITE)
-                        .corner_radius(8.0);
-                    jouer = ui.add_sized(Vec2::new(130.0, 46.0), bouton).clicked() && !self.popup_at_press;
                 });
+                ui.add_space(6.0);
+                let max_h = (ctx.content_rect().height() - pos.y - 150.0).clamp(120.0, 440.0);
+                egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+                    for f in &friends {
+                        let (row, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::hover());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(row, 10.0, Color32::from_white_alpha(8));
+                        }
+                        let a = egui::Rect::from_min_size(row.min + Vec2::new(4.0, 5.0), Vec2::splat(36.0));
+                        let tex = self.friend_avatar(now_t, f);
+                        round_image(ui, tex.as_ref(), a, &f.name);
+                        let tx = a.max.x + 12.0;
+                        let tw = row.max.x - tx - 4.0;
+                        let p = ui.painter();
+                        match f.status() {
+                            Some(s) => {
+                                p.galley(egui::pos2(tx, row.min.y + 5.0), one_line(p, &f.name, FontId::new(14.0, gras()), Color32::WHITE, tw), Color32::WHITE);
+                                let col = if !f.game.is_empty() {
+                                    EN_JEU
+                                } else if f.online() {
+                                    EN_LIGNE
+                                } else {
+                                    DOUX
+                                };
+                                p.galley(egui::pos2(tx, row.min.y + 25.0), one_line(p, &s, FontId::proportional(12.5), col, tw), col);
+                            }
+                            None => {
+                                let g = one_line(p, &f.name, FontId::new(14.0, gras()), Color32::WHITE, tw);
+                                p.galley(egui::pos2(tx, row.center().y - g.size().y / 2.0), g, Color32::WHITE);
+                            }
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                let note = match (&self.friends_err, self.friends_live) {
+                    (Some(e), _) => RichText::new(e.as_str()).color(ACCENTS[1]),
+                    (None, true) => RichText::new("Statut lu avec ta clé d'API Steam, mis à jour chaque minute.").color(DOUX),
+                    (None, false) => RichText::new("Sans clé d'API, Steam ne dit pas qui est en ligne. Cette liste vient du cache de Steam sur ce PC : elle peut contenir des gens croisés en jeu.").color(DOUX),
+                };
+                ui.label(note.size(12.5));
+                let lien = if self.st.api_key.is_empty() { "Ajouter une clé dans les réglages" } else { "Ouvrir les réglages" };
+                if !self.friends_live && ui.link(RichText::new(lien).size(12.5)).clicked() {
+                    go_settings = true;
+                }
             });
         });
-        jouer
+        if go_settings {
+            self.st.page = PAGE_REGLAGES;
+            self.friends_open = false;
+            save_state(&self.st);
+        }
+        Some(r.response.rect)
     }
 
-    fn profile(&mut self, ui: &mut egui::Ui, accent: Color32, rescan: &mut bool) {
-        let gray = Color32::from_gray(150);
-        let last = |g: &Game| g.last_played.max(*self.st.last.get(&g.id).unwrap_or(&0));
+    fn profile(&mut self, ui: &mut egui::Ui, accent: Color32, now_t: f64) {
+        let gray = DOUX;
         let total: u32 = self.games.iter().map(|g| g.playtime).sum();
-        let fam = self.games.iter().filter(|g| g.family).count();
         let installed = self.games.iter().filter(|g| g.installed).count();
         let disk: u64 = self.games.iter().map(|g| g.size).sum();
-        let steam_mine = self.games.iter().filter(|g| g.store == Store::Steam && !g.family).count();
-        let never = self.games.iter().filter(|g| g.store == Store::Steam && !g.family && g.playtime == 0 && last(g) == 0).count();
-        let mut top: Vec<(String, u32)> = self.games.iter().filter(|g| g.playtime > 0).map(|g| (g.name.clone(), g.playtime)).collect();
-        top.sort_by_key(|t| std::cmp::Reverse(t.1));
+        let steam_n = self.games.iter().filter(|g| g.store == Store::Steam).count();
+        let never = self.games.iter().filter(|g| g.store == Store::Steam && g.playtime == 0 && self.last(g) == 0).count();
+        let mut top: Vec<usize> = (0..self.games.len()).filter(|&i| self.games[i].playtime > 0).collect();
+        top.sort_by_key(|&i| std::cmp::Reverse(self.games[i].playtime));
         let played = top.len();
-        top.truncate(5);
-        let mut recent: Vec<(String, u64)> = self.games.iter().map(|g| (g.name.clone(), last(g))).filter(|r| r.1 > 0).collect();
-        recent.sort_by_key(|r| std::cmp::Reverse(r.1));
-        recent.truncate(5);
+        let mut recent: Vec<usize> = (0..self.games.len()).filter(|&i| self.last(&self.games[i]) > 0).collect();
+        recent.sort_by_key(|&i| std::cmp::Reverse(self.last(&self.games[i])));
+        recent.truncate(6);
         let heavy = self.games.iter().max_by_key(|g| g.size).filter(|g| g.size > 0).map(|g| (g.name.clone(), g.size));
         let tiles = [
             (fmt_time(total), "de jeu sur Steam".to_string()),
             (format!("{:.1}", total as f32 / 1440.0).replace('.', ","), "jours complets, nuits comprises".to_string()),
-            ((self.games.len() - fam).to_string(), "jeux à moi".to_string()),
-            (fam.to_string(), "jeux prêtés par la famille".to_string()),
-            (installed.to_string(), format!("installés, {:.0} Go", disk as f64 / 1e9)),
-            (never.to_string(), format!("jamais lancés sur {steam_mine} jeux Steam")),
-            (self.st.favs.len().to_string(), "favoris".to_string()),
+            (installed.to_string(), format!("jeux installés, {:.0} Go", disk as f64 / 1e9)),
+            (never.to_string(), format!("jamais lancés sur {steam_n} jeux Steam")),
         ];
-        let title = |ui: &mut egui::Ui, t: &str| {
-            ui.add_space(18.0);
-            ui.label(RichText::new(t).size(17.0).strong().color(accent));
-            ui.add_space(4.0);
-        };
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if let Some(a) = &self.avatar {
-                    ui.add(egui::Image::new(a).fit_to_exact_size(Vec2::splat(72.0)).corner_radius(36.0));
-                    ui.add_space(8.0);
-                }
-                ui.vertical(|ui| {
-                    ui.add_space(10.0);
-                    ui.label(RichText::new(if self.persona.is_empty() { "Mon profil" } else { &self.persona }).size(26.0).strong());
-                    ui.label(RichText::new(format!("{} jeux dans le lanceur, {played} déjà lancés sur Steam", self.games.len())).color(gray));
-                });
+        ui.horizontal(|ui| {
+            if let Some(a) = &self.avatar {
+                ui.add(egui::Image::new(a).fit_to_exact_size(Vec2::splat(64.0)).corner_radius(32.0));
+                ui.add_space(6.0);
+            }
+            ui.vertical(|ui| {
+                ui.add_space(6.0);
+                ui.label(RichText::new(if self.persona.is_empty() { "Mon profil" } else { &self.persona }).font(FontId::new(28.0, titre())).color(Color32::WHITE));
+                ui.label(RichText::new(format!("{} jeux dans le lanceur, {played} déjà lancés sur Steam", self.games.len())).color(gray));
             });
-            ui.add_space(14.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::splat(10.0);
-                for (big, small) in &tiles {
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(224.0, 86.0), Sense::hover());
-                    let p = ui.painter();
-                    p.rect_filled(r, 10.0, Color32::from_rgb(0x16, 0x19, 0x1f));
-                    p.text(r.min + Vec2::new(14.0, 10.0), egui::Align2::LEFT_TOP, big, FontId::proportional(28.0), Color32::WHITE);
-                    p.text(r.min + Vec2::new(14.0, 56.0), egui::Align2::LEFT_TOP, small, FontId::proportional(12.5), gray);
-                }
-            });
-
-            if let Some(max) = top.first().map(|t| t.1) {
-                title(ui, "Les plus joués");
-                for (i, (name, min)) in top.iter().enumerate() {
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().min(760.0), 26.0), Sense::hover());
-                    let p = ui.painter();
-                    let mut job = egui::text::LayoutJob::simple(format!("{}. {name}", i + 1), FontId::proportional(14.0), Color32::WHITE, 236.0);
-                    job.wrap.max_rows = 1;
-                    job.wrap.break_anywhere = true;
-                    let galley = p.layout_job(job);
-                    p.galley(egui::pos2(r.min.x, r.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
-                    let bar = egui::Rect::from_min_max(egui::pos2(r.min.x + 250.0, r.min.y + 7.0), egui::pos2(r.max.x - 80.0, r.max.y - 7.0));
-                    p.rect_filled(bar, 6.0, Color32::from_white_alpha(10));
-                    let mut fill = bar;
-                    fill.max.x = bar.min.x + (bar.width() * *min as f32 / max as f32).max(6.0);
-                    p.rect_filled(fill, 6.0, accent);
-                    p.text(r.right_center(), egui::Align2::RIGHT_CENTER, fmt_time(*min), FontId::proportional(14.0), gray);
-                }
-                ui.add_space(4.0);
-                ui.label(RichText::new(format!("{} pèse {} % de tout ton temps de jeu.", top[0].0, top[0].1 as u64 * 100 / total.max(1) as u64)).color(gray));
-            }
-            if !recent.is_empty() {
-                title(ui, "Derniers lancés");
-                for (name, t) in &recent {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(name).size(14.0));
-                        ui.label(RichText::new(fmt_ago(*t)).color(gray));
-                    });
-                }
-            }
-            title(ui, "En vrac");
-            if let Some((name, size)) = &heavy {
-                ui.label(format!("Le plus lourd sur le disque : {name}, {:.0} Go.", *size as f64 / 1e9));
-            }
-            if never > 0 {
-                ui.label(format!("{never} jeux Steam à toi n'ont jamais été lancés sur ce PC."));
-            }
-            ui.label(RichText::new("Epic ne garde pas le temps de jeu sur le PC : seuls les jeux Steam sont comptés.").color(gray));
-
-            title(ui, "Réglages");
-            ui.horizontal(|ui| {
-                ui.label("Quand je lance un jeu :");
-                let mut ch = false;
-                for (i, l) in ["rester ouvert", "se réduire", "se fermer"].into_iter().enumerate() {
-                    ch |= ui.radio_value(&mut self.st.on_launch, i, l).changed();
-                }
-                if ch {
-                    save_state(&self.st);
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.label(format!("Jeux masqués : {}", self.st.hidden.len()));
-                if !self.st.hidden.is_empty() && ui.button("Tout réafficher").clicked() {
-                    self.st.hidden.clear();
-                    save_state(&self.st);
-                }
-            });
-            ui.horizontal(|ui| {
-                if ui.button("Ajouter un jeu…").on_hover_text(format!("{} : pour les jeux hors Steam et Epic", plat::PROGRAMME)).clicked() {
-                    pick_file(Pick::AddGame, self.pick_tx.clone(), ui.ctx().clone());
-                }
-                ui.label(RichText::new(plat::TROUVES_SEULS).color(gray));
-            });
-            let mut remove = None;
-            for (i, (name, path)) in self.st.custom.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    if ui.small_button("Retirer").clicked() {
-                        remove = Some(i);
-                    }
-                    ui.label(name).on_hover_text(path);
-                });
-            }
-            if let Some(i) = remove {
-                self.st.custom.remove(i);
-                save_state(&self.st);
-                *rescan = true;
-            }
-
-            title(ui, "Mes jeux et famille Steam");
-            ui.horizontal(|ui| {
-                ui.label("Collection Steam qui contient mes jeux :");
-                let cur = match self.st.collection.as_str() {
-                    "" => "Mes jeux",
-                    "-" => "Aucune",
-                    n => n,
-                }
-                .to_string();
-                let mut ch = false;
-                egui::ComboBox::from_id_salt("coll").selected_text(cur).show_ui(ui, |ui| {
-                    ch |= ui.selectable_value(&mut self.st.collection, "-".to_string(), "Aucune").changed();
-                    for n in &self.colls {
-                        ch |= ui.selectable_value(&mut self.st.collection, n.clone(), n).changed();
-                    }
-                });
-                if ch {
-                    save_state(&self.st);
-                    *rescan = true;
-                }
-            });
-            ui.label(RichText::new(match &self.owned {
-                Some(o) => format!("{} jeux comptés comme à moi ; le reste de la bibliothèque Steam va dans « Famille Steam ».", o.len()),
-                None => "Aucune collection trouvée : tous tes jeux Steam sont dans « Steam ». Pour séparer ceux de ta famille, range les tiens dans une collection Steam, puis choisis-la ici.".to_string(),
-            })
-            .color(gray));
-
-            title(ui, "Diagnostic");
-            for (ok, t) in &self.diag {
-                ui.label(RichText::new(format!("{}  {t}", if *ok { "OK " } else { "Non" })).color(if *ok { Color32::from_rgb(0x4a, 0xde, 0x80) } else { accent }));
-            }
-            ui.label(RichText::new("Epic : la liste « à installer » vient du cache du lanceur Epic, pas de ta vraie bibliothèque : elle peut contenir des jeux que tu n'as pas.").color(gray));
-            ui.add_space(10.0);
-            ui.label(RichText::new("Clavier : flèches pour choisir, Entrée pour lancer, tape du texte pour chercher, Échap pour effacer, F5 pour rescanner.").color(gray));
-            ui.label(RichText::new(format!("Lanceur v{} ({})", env!("CARGO_PKG_VERSION"), plat::OS)).color(gray));
         });
+        ui.add_space(18.0);
+        let gap = 12.0;
+        let avail = ui.available_width();
+        let per_row = if avail >= 4.0 * 220.0 + 3.0 * gap { 4.0 } else { 2.0 };
+        let tile_w = ((avail - (per_row - 1.0) * gap) / per_row).floor();
+        for row in tiles.chunks(per_row as usize) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (big, small) in row {
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(tile_w, 96.0), Sense::hover());
+                    let p = ui.painter();
+                    p.rect_filled(r, 16.0, SURFACE);
+                    p.text(r.min + Vec2::new(18.0, 14.0), egui::Align2::LEFT_TOP, big, FontId::new(30.0, titre()), Color32::WHITE);
+                    p.galley(r.min + Vec2::new(18.0, 62.0), one_line(p, small, FontId::proportional(13.0), gray, tile_w - 30.0), gray);
+                }
+            });
+            ui.add_space(gap - 4.0);
+        }
+        ui.add_space(20.0);
+
+        let side = ui.available_width() >= 760.0;
+        let left_w = if side { (ui.available_width() * 0.58).floor() } else { ui.available_width() };
+        let tubes = |ui: &mut egui::Ui, this: &mut App| {
+            ui.set_width(left_w);
+            section_title(ui, "Les plus joués", None);
+            ui.add_space(10.0);
+            let Some(&first) = top.first() else {
+                ui.label(RichText::new("Aucun temps de jeu enregistré par Steam sur ce PC.").color(gray));
+                return;
+            };
+            let max = this.games[first].playtime.max(1);
+            let n = top.len().min(if left_w > 560.0 { 8 } else { 6 });
+            let col_w = (left_w / n as f32).min(92.0);
+            let tube_h = 190.0;
+            let (area, _) = ui.allocate_exact_size(Vec2::new(left_w, tube_h + 30.0 + 70.0), Sense::hover());
+            for (k, &i) in top.iter().take(n).enumerate() {
+                let cx = area.min.x + col_w * (k as f32 + 0.5);
+                let track = egui::Rect::from_min_size(egui::pos2(cx - 15.0, area.min.y + 26.0), Vec2::new(30.0, tube_h));
+                let g = &this.games[i];
+                let v = g.playtime;
+                let fill_h = (tube_h * v as f32 / max as f32).max(30.0);
+                let fill = egui::Rect::from_min_max(egui::pos2(track.min.x, track.max.y - fill_h), track.max);
+                let p = ui.painter();
+                p.rect_filled(track, 15.0, Color32::from_white_alpha(10));
+                p.rect_filled(fill, 15.0, if k == 0 { accent } else { accent.gamma_multiply(0.75) });
+                p.text(egui::pos2(cx, fill.min.y - 6.0), egui::Align2::CENTER_BOTTOM, fmt_time(v), FontId::new(13.0, gras()), Color32::WHITE);
+                let name = g.name.clone();
+                let thumb = egui::Rect::from_center_size(egui::pos2(cx, track.max.y + 14.0 + 30.0), Vec2::new(40.0, 60.0));
+                let tex = this.cover(now_t, i);
+                match tex {
+                    Some(t) => egui::Image::new(&t).corner_radius(6.0).paint_at(ui, thumb),
+                    None => {
+                        ui.painter().rect_filled(thumb, 6.0, Color32::from_rgb(0x2a, 0x2d, 0x33));
+                    }
+                }
+                let col = egui::Rect::from_min_max(egui::pos2(cx - col_w / 2.0, area.min.y), egui::pos2(cx + col_w / 2.0, thumb.max.y));
+                ui.interact(col, egui::Id::unique(("tube", i)), Sense::hover()).on_hover_text(format!("{name} : {}", fmt_time(v)));
+            }
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("{} pèse {} % de tout ton temps de jeu.", this.games[first].name, this.games[first].playtime as u64 * 100 / total.max(1) as u64)).color(gray));
+        };
+        let recents = |ui: &mut egui::Ui, this: &mut App| {
+            section_title(ui, "Derniers lancés", None);
+            ui.add_space(10.0);
+            if recent.is_empty() {
+                ui.label(RichText::new("Aucun jeu lancé récemment.").color(gray));
+            }
+            for &i in &recent {
+                let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 58.0), Sense::hover());
+                let thumb = egui::Rect::from_min_size(row.min + Vec2::new(0.0, 4.0), Vec2::new(34.0, 50.0));
+                match this.cover(now_t, i) {
+                    Some(t) => egui::Image::new(&t).corner_radius(6.0).paint_at(ui, thumb),
+                    None => {
+                        ui.painter().rect_filled(thumb, 6.0, Color32::from_rgb(0x2a, 0x2d, 0x33));
+                    }
+                }
+                let g = &this.games[i];
+                let p = ui.painter();
+                let right = if g.playtime > 0 { fmt_time(g.playtime) } else { String::new() };
+                let rg = p.layout_no_wrap(right, FontId::proportional(13.0), gray);
+                let tw = row.max.x - thumb.max.x - 24.0 - rg.size().x;
+                p.galley(egui::pos2(thumb.max.x + 14.0, row.min.y + 11.0), one_line(p, &g.name, FontId::new(14.5, gras()), Color32::WHITE, tw), Color32::WHITE);
+                p.galley(egui::pos2(thumb.max.x + 14.0, row.min.y + 31.0), one_line(p, &cap(&fmt_ago(this.last(g))), FontId::proportional(13.0), gray, tw), gray);
+                p.galley(egui::pos2(row.max.x - rg.size().x, row.center().y - rg.size().y / 2.0), rg, gray);
+            }
+        };
+        if side {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| tubes(ui, self));
+                ui.add_space(32.0);
+                ui.vertical(|ui| recents(ui, self));
+            });
+        } else {
+            tubes(ui, self);
+            ui.add_space(24.0);
+            recents(ui, self);
+        }
+        ui.add_space(24.0);
+        section_title(ui, "En vrac", None);
+        ui.add_space(4.0);
+        if let Some((name, size)) = &heavy {
+            ui.label(format!("Le plus lourd sur le disque : {name}, {:.0} Go.", *size as f64 / 1e9));
+        }
+        if never > 0 {
+            ui.label(format!("{never} jeux Steam n'ont jamais été lancés sur ce PC."));
+        }
+        ui.label(RichText::new("Epic ne garde pas le temps de jeu sur le PC : seuls les jeux Steam sont comptés.").color(gray));
+        ui.add_space(24.0);
+    }
+
+    fn settings(&mut self, ui: &mut egui::Ui, accent: Color32, rescan: &mut bool, dirty: &mut bool) {
+        let gray = DOUX;
+        ui.set_max_width(ui.available_width().min(760.0));
+        let title = |ui: &mut egui::Ui, t: &str| {
+            ui.add_space(20.0);
+            section_title(ui, t, None);
+            ui.add_space(6.0);
+        };
+        section_title(ui, "Au lancement d'un jeu", None);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            for (i, l) in ["Rester ouvert", "Se réduire", "Se fermer"].into_iter().enumerate() {
+                *dirty |= ui.radio_value(&mut self.st.on_launch, i, l).changed();
+            }
+        });
+
+        title(ui, "Apparence");
+        ui.horizontal(|ui| {
+            ui.label("Couleur :");
+            for (i, nom) in ["violet", "rose"].into_iter().enumerate() {
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+                ui.painter().circle_filled(r.center(), 10.0, ACCENTS[i]);
+                if i == self.st.accent {
+                    ui.painter().circle_stroke(r.center(), 13.0, egui::Stroke::new(2.0, Color32::WHITE));
+                }
+                if resp.on_hover_text(nom).clicked() {
+                    self.st.accent = i;
+                    apply_theme(ui.ctx(), ACCENTS[i]);
+                    *dirty = true;
+                }
+            }
+            ui.add_space(24.0);
+            ui.label("Taille des pochettes :");
+            *dirty |= ui.add(egui::Slider::new(&mut self.st.card_w, 120.0..=260.0).show_value(false)).changed();
+        });
+
+        title(ui, "Jeux");
+        ui.horizontal(|ui| {
+            ui.label(format!("Jeux masqués : {}", self.st.hidden.len()));
+            if !self.st.hidden.is_empty() && ui.button("Tout réafficher").clicked() {
+                self.st.hidden.clear();
+                *dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui.button("Ajouter un jeu…").on_hover_text(format!("{} : pour les jeux hors Steam et Epic", plat::PROGRAMME)).clicked() {
+                pick_file(Pick::AddGame, self.pick_tx.clone(), ui.ctx().clone());
+            }
+            ui.label(RichText::new(plat::TROUVES_SEULS).color(gray));
+        });
+        let mut remove = None;
+        for (i, (name, path)) in self.st.custom.iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.small_button("Retirer").clicked() {
+                    remove = Some(i);
+                }
+                ui.label(name).on_hover_text(path);
+            });
+        }
+        if let Some(i) = remove {
+            self.st.custom.remove(i);
+            *dirty = true;
+            *rescan = true;
+        }
+
+        title(ui, "Amis Steam");
+        ui.label(RichText::new("Les amis et leurs avatars viennent des fichiers de Steam sur ce PC, sans clé. Pour voir qui est en ligne et à quoi il joue, il faut une clé d'API Web Steam (facultative).").color(gray));
+        ui.add_space(4.0);
+        let mut apply = false;
+        ui.horizontal(|ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut self.key_edit).password(true).hint_text("Clé d'API Steam (32 caractères)").desired_width(300.0));
+            apply |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if ui.button("Enregistrer").clicked() {
+                apply = true;
+            }
+            if !self.st.api_key.is_empty() && ui.button("Effacer la clé").clicked() {
+                self.key_edit.clear();
+                apply = true;
+            }
+        });
+        if apply && self.key_edit.trim() != self.st.api_key {
+            self.st.api_key = self.key_edit.trim().to_string();
+            self.key_edit = self.st.api_key.clone();
+            *dirty = true;
+            let ctx = ui.ctx().clone();
+            self.restart_friends(&ctx);
+        }
+        if ui.link(RichText::new("Créer une clé sur steamcommunity.com/dev/apikey").size(13.0)).clicked() {
+            open_url("https://steamcommunity.com/dev/apikey");
+        }
+        ui.label(RichText::new("La clé est gardée en clair dans state.json, sur ce PC seulement, et n'est envoyée qu'à api.steampowered.com, une fois par minute.").size(12.5).color(gray));
+        let status = match (&self.friends_err, self.friends_live, self.st.api_key.is_empty()) {
+            (Some(e), _, _) => (false, e.clone()),
+            (None, true, _) => (true, format!("{} amis, statut à jour", self.friends.len())),
+            (None, false, true) => (true, format!("{} amis lus dans Steam, sans statut", self.friends.len())),
+            (None, false, false) => (true, "Vérification de la clé…".to_string()),
+        };
+        ui.label(RichText::new(format!("{}  {}", if status.0 { "OK " } else { "Non" }, status.1)).color(if status.0 { Color32::from_rgb(0x4a, 0xde, 0x80) } else { accent }));
+
+        title(ui, "Diagnostic");
+        for (ok, t) in &self.diag {
+            ui.label(RichText::new(format!("{}  {t}", if *ok { "OK " } else { "Non" })).color(if *ok { Color32::from_rgb(0x4a, 0xde, 0x80) } else { accent }));
+        }
+        ui.label(RichText::new("Epic : la liste « à installer » vient du cache du lanceur Epic, pas de ta vraie bibliothèque : elle peut contenir des jeux que tu n'as pas.").color(gray));
+        ui.add_space(10.0);
+        ui.label(RichText::new("Clavier : flèches pour choisir, Entrée pour lancer, tape du texte pour chercher, Échap pour effacer, F5 pour rescanner.").color(gray));
+        ui.label(RichText::new(format!("Lanceur v{} ({})", env!("CARGO_PKG_VERSION"), plat::OS)).color(gray));
+        ui.add_space(24.0);
     }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
-        while let Ok((id, ci)) = self.rx.try_recv() {
+        let (time, focused) = ctx.input(|i| (i.time, i.focused));
+        while let Ok((key, ci)) = self.rx.try_recv() {
+            self.requested.remove(&key);
             match ci {
-                Some(ci) => drop(self.tex.insert(id.clone(), ctx.load_texture(id, ci, egui::TextureOptions::LINEAR))),
-                None => drop(self.no_cover.insert(id)),
+                Some(ci) => drop(self.tex.insert(key.clone(), ctx.load_texture(key, ci, egui::TextureOptions::LINEAR))),
+                None => drop(self.missing.insert(key)),
             }
         }
-        if let Ok(set) = self.owned_rx.try_recv() {
-            if coll_name(&self.st.collection).is_some() {
-                self.owned = Some(set);
-                apply_family(&mut self.games, &self.owned);
+        while let Ok(m) = self.friends_rx.try_recv() {
+            match m {
+                FriendsMsg::List(v, live) => {
+                    if live || !self.friends_live {
+                        self.friends = v;
+                    }
+                    self.friends_live = live;
+                    if live {
+                        self.friends_err = None;
+                    }
+                }
+                FriendsMsg::Error(e) => self.friends_err = Some(e),
             }
         }
         let popup = egui::Popup::is_any_open(ctx);
         if ctx.input(|i| i.pointer.any_pressed()) {
             self.popup_at_press = popup;
         }
-        let scanned = self.scan_rx.as_ref().and_then(|r| r.try_recv().ok());
-        if let Some((games, owned)) = scanned {
+        if let Some(games) = self.scan_rx.as_ref().and_then(|r| r.try_recv().ok()) {
             self.games = games;
-            self.owned = owned;
-            self.refresh_diag();
+            self.diag = setup_lines();
             self.scan_rx = None;
-            self.tex.retain(|id, _| self.games.iter().any(|g| &g.id == id));
-            self.requested.retain(|id| self.tex.contains_key(id) || self.no_cover.contains(id));
+            let ids: HashSet<String> = self.games.iter().map(|g| g.id.clone()).collect();
+            let keep = |k: &String| k.starts_with("ava:") || ids.contains(k.split_once(':').filter(|(p, _)| *p == "hero" || *p == "logo").map_or(k.as_str(), |(_, r)| r));
+            self.tex.retain(|k, _| keep(k));
         }
         let accent = ACCENTS[self.st.accent.min(ACCENTS.len() - 1)];
-        let (time, focused) = ctx.input(|i| (i.time, i.focused));
         let mut rescan = ctx.input(|i| i.key_pressed(egui::Key::F5));
         let mut manual = rescan;
         rescan |= focused && !self.was_focused && time - self.last_scan > 10.0;
@@ -1468,10 +2125,10 @@ impl eframe::App for App {
         while let Ok((what, path)) = self.pick_rx.try_recv() {
             match what {
                 Pick::Cover(id) => {
-                    if fs::copy(&path, custom_cover(&id)).is_ok() {
-                        self.tex.remove(&id);
-                        self.requested.remove(&id);
-                        self.no_cover.remove(&id);
+                    let dst = custom_cover(&id);
+                    let _ = fs::create_dir_all(dst.parent().unwrap());
+                    if fs::copy(&path, &dst).is_ok() {
+                        self.forget_game(&id);
                     } else {
                         self.toast(ctx, "Impossible de copier cette image".to_string());
                     }
@@ -1495,268 +2152,360 @@ impl eframe::App for App {
             }
         }
         dirty |= closing;
-        let (mut search_focused, mut search_enter) = (false, false);
 
-        egui::Panel::top("top").frame(egui::Frame::new().fill(FOND).inner_margin(egui::Margin::symmetric(20, 14))).show(root, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Lanceur").font(FontId::new(24.0, egui::FontFamily::Name("titre".into()))).color(Color32::WHITE));
-                ui.add_space(10.0);
-                let search = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text("Rechercher un jeu").desired_width(200.0)).on_hover_text("Tu peux aussi taper directement, sans cliquer ici");
-                if std::mem::take(&mut self.focus_search) {
-                    search.request_focus();
-                }
-                if search.changed() {
-                    self.sel = None;
-                    if self.st.scope == 3 && !self.query.is_empty() {
-                        self.st.scope = 2;
-                    }
-                }
-                search_focused = search.has_focus();
-                search_enter = search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (r, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-                    draw_refresh(ui.painter(), r, resp.hovered(), accent);
-                    if resp.on_hover_text("Rescanner les bibliothèques (F5)").clicked() {
-                        rescan = true;
-                        manual = true;
-                    }
-                    for i in (0..ACCENTS.len()).rev() {
-                        let (r, resp) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-                        ui.painter().circle_filled(r.center(), 7.0, ACCENTS[i]);
-                        if i == self.st.accent {
-                            ui.painter().circle_stroke(r.center(), 9.0, egui::Stroke::new(1.5, Color32::WHITE));
-                        }
-                        if resp.clicked() {
-                            self.st.accent = i;
-                            apply_theme(ctx, ACCENTS[i]);
+        egui::Panel::left("nav")
+            .exact_size(64.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(BARRE).inner_margin(egui::Margin::symmetric(10, 14)))
+            .show(root, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(0.0, 8.0);
+                ui.vertical_centered(|ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                    ui.painter().rect_filled(r, 11.0, accent);
+                    ui.painter().text(r.center() + Vec2::new(1.0, 1.0), egui::Align2::CENTER_CENTER, "L", FontId::new(23.0, titre()), Color32::WHITE);
+                    ui.add_space(14.0);
+                    for (page, tip, draw) in [(PAGE_JEUX, "Jeux", draw_grid as fn(&egui::Painter, egui::Pos2, Color32)), (PAGE_PROFIL, "Profil", draw_person)] {
+                        if nav_button(ui, self.st.page == page, tip, draw).clicked() {
+                            self.st.page = page;
+                            self.sel = None;
                             dirty = true;
                         }
                     }
-                    dirty |= ui.add(egui::Slider::new(&mut self.st.card_w, 120.0..=260.0).show_value(false)).on_hover_text("Taille des pochettes").changed();
-                    let sorts = ["Nom", "Récents", "Temps de jeu"];
-                    egui::ComboBox::from_id_salt("tri").selected_text(format!("Tri : {}", sorts[self.st.sort])).show_ui(ui, |ui| {
-                        for (i, s) in sorts.into_iter().enumerate() {
-                            dirty |= ui.selectable_value(&mut self.st.sort, i, s).changed();
-                        }
-                    });
-                });
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                let mut count = [0usize; 6];
-                for g in self.games.iter().filter(|g| !self.st.hidden.contains(&g.id)) {
-                    count[g.group()] += 1;
-                    count[2] += 1;
-                }
-                let optional = |i: usize| matches!(i, 0 | 1 | 4 | 5);
-                if optional(self.st.scope) && count[self.st.scope] == 0 {
-                    self.st.scope = 2;
-                }
-                for (i, name) in [(0, "Steam"), (1, "Famille Steam"), (4, "Epic"), (5, "Autres"), (2, "Tout"), (3, "Profil")] {
-                    if optional(i) && count[i] == 0 {
-                        continue;
+                    let scanning = self.scan_rx.is_some();
+                    if nav_button(ui, false, if scanning { "Recherche des jeux…" } else { "Rescanner les bibliothèques (F5)" }, draw_refresh).clicked() {
+                        rescan = true;
+                        manual = true;
                     }
-                    let label = if i == 3 { name.to_string() } else { format!("{name}   {}", count[i]) };
-                    if ui.selectable_label(self.st.scope == i, RichText::new(label).size(15.0).strong()).clicked() {
-                        self.st.scope = i;
+                });
+                ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
+                    if nav_button(ui, self.st.page == PAGE_REGLAGES, "Réglages", draw_gear).clicked() {
+                        self.st.page = PAGE_REGLAGES;
                         self.sel = None;
                         dirty = true;
                     }
-                }
-                if self.st.scope == 3 {
-                    return;
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let mut filters = vec![("Tous", Filter::All), ("Installés", Filter::Installed), ("Favoris", Filter::Fav)];
-                    if self.st.hidden.is_empty() && self.filter == Filter::Hidden {
-                        self.filter = Filter::All;
-                    } else if !self.st.hidden.is_empty() {
-                        filters.push(("Masqués", Filter::Hidden));
-                    }
-                    for (label, f) in filters.into_iter().rev() {
-                        if ui.selectable_label(self.filter == f, label).clicked() {
-                            self.filter = f;
-                            self.sel = None;
-                        }
-                    }
                 });
             });
-        });
 
         let typed: String = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.as_str()) } else { None }).collect());
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let search_had_focus = ctx.memory(|m| m.focused() == Some(egui::Id::unique("recherche")));
         if popup {
-        } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.query.clear();
-            self.sel = None;
-        } else if !search_focused && ctx.memory(|m| m.focused().is_none()) && !typed.trim().is_empty() {
+        } else if escape {
+            if self.friends_open {
+                self.friends_open = false;
+            } else {
+                self.query.clear();
+                self.sel = None;
+            }
+        } else if !search_had_focus && ctx.memory(|m| m.focused().is_none()) && !typed.trim().is_empty() {
             self.query += &typed;
             self.focus_search = true;
             self.sel = None;
-            if self.st.scope == 3 {
-                self.st.scope = 2;
+            if self.st.page != PAGE_JEUX {
+                self.st.page = PAGE_JEUX;
+                self.st.tab = TOUT;
             }
             ctx.request_repaint();
         }
 
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(FOND).inner_margin(egui::Margin::symmetric(20, 16))).show(root, |ui| {
+        let mut counts = [0usize; 4];
+        for g in self.games.iter().filter(|g| !self.st.hidden.contains(&g.id)) {
+            counts[g.group()] += 1;
+            counts[TOUT] += 1;
+        }
+        if self.st.tab < TOUT && counts[self.st.tab] == 0 {
+            self.st.tab = TOUT;
+        }
+        let view = (self.st.page, self.st.tab, self.query.clone(), self.filter as u8, self.st.sort);
+        let to_top = self.view.as_ref().is_some_and(|v| *v != view);
+        self.view = Some(view);
+        let page = self.st.page;
+        let tab = self.st.tab;
+        let q = self.query.to_lowercase();
+        let show_hidden = self.filter == Filter::Hidden;
+        let mut idx: Vec<usize> = (0..self.games.len())
+            .filter(|&i| {
+                let g = &self.games[i];
+                self.st.hidden.contains(&g.id) == show_hidden
+                    && (tab == TOUT || g.group() == tab)
+                    && g.name.to_lowercase().contains(&q)
+                    && match self.filter {
+                        Filter::All | Filter::Hidden => true,
+                        Filter::Installed => g.installed,
+                        Filter::Fav => self.st.favs.contains(&g.id),
+                    }
+            })
+            .collect();
+        idx.sort_by_key(|&i| {
+            let g = &self.games[i];
+            let first = match self.st.sort {
+                1 => self.last(g),
+                2 => g.playtime as u64,
+                _ => 0,
+            };
+            (std::cmp::Reverse(first), g.name.to_lowercase())
+        });
+        let mut blocks: Vec<(String, Vec<usize>)> = vec![];
+        for (grp, who) in [(0, "Steam"), (1, "Epic"), (2, "Autres")] {
+            for (inst, what) in [(true, "Installés"), (false, "À installer")] {
+                let list: Vec<usize> = idx.iter().copied().filter(|&i| self.games[i].group() == grp && self.games[i].installed == inst).collect();
+                if !list.is_empty() {
+                    blocks.push((if tab == TOUT { format!("{who} · {}", what.to_lowercase()) } else { what.to_string() }, list));
+                }
+            }
+        }
+        let order: Vec<usize> = blocks.iter().flat_map(|b| b.1.iter().copied()).collect();
+        let n = order.len();
+        self.sel = self.sel.filter(|&s| s < n);
+        let vedette = if page == PAGE_JEUX && q.is_empty() && self.filter == Filter::All {
+            idx.iter().copied().filter(|&i| self.games[i].installed && (self.last(&self.games[i]) > 0 || self.games[i].playtime > 0)).max_by_key(|&i| (self.last(&self.games[i]), self.games[i].playtime))
+        } else {
+            None
+        };
+
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(FOND)).show(root, |ui| {
             let full = ui.max_rect();
+            let hero_h = (full.height() * 0.65).clamp(320.0, 470.0);
+            let search_focused = ctx.memory(|m| m.focused() == Some(egui::Id::unique("recherche")));
+            let mut launch = None;
+            let mut act: Option<(usize, Act)> = None;
+            let mut area = egui::ScrollArea::vertical().id_salt(("defile", page)).auto_shrink([false, false]);
+            if to_top {
+                area = area.vertical_scroll_offset(0.0);
+            }
+            let scroll = area.show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(14.0, 14.0);
+                if page == PAGE_JEUX {
+                    match vedette {
+                        Some(i) => {
+                            if let Some(a) = self.hero(ui, i, hero_h, accent, time) {
+                                act = Some((i, a));
+                            }
+                        }
+                        None => ui.add_space(BARRE_H + 4.0),
+                    }
+                } else {
+                    ui.add_space(BARRE_H + 4.0);
+                }
+                egui::Frame::new().inner_margin(egui::Margin { left: MARGE as i8, right: MARGE as i8, top: 4, bottom: 24 }).show(ui, |ui| {
+                    if page == PAGE_PROFIL {
+                        self.profile(ui, accent, time);
+                        return;
+                    }
+                    if page == PAGE_REGLAGES {
+                        self.settings(ui, accent, &mut rescan, &mut dirty);
+                        return;
+                    }
+                    if self.games.is_empty() {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(40.0);
+                            ui.label(RichText::new("Aucun jeu trouvé sur ce PC").font(FontId::new(24.0, gras())));
+                            ui.add_space(12.0);
+                            for (ok, t) in &self.diag {
+                                ui.label(RichText::new(format!("{}  {t}", if *ok { "OK" } else { "Non" })).size(15.0).color(if *ok { Color32::from_rgb(0x4a, 0xde, 0x80) } else { accent }));
+                            }
+                            ui.add_space(12.0);
+                            ui.label(RichText::new("Installe Steam ou Epic Games, lance-les une fois, puis appuie sur F5.\nOu ajoute un jeu à la main dans les réglages.").color(DOUX));
+                            ui.add_space(10.0);
+                            if ui.button("Ouvrir les réglages").clicked() {
+                                self.st.page = PAGE_REGLAGES;
+                                dirty = true;
+                            }
+                        });
+                        return;
+                    }
+                    if LIBRARY_UNREADABLE.load(Relaxed) && self.games.iter().any(|g| g.store == Store::Steam) {
+                        egui::Frame::new().fill(accent.gamma_multiply(0.22)).corner_radius(10.0).inner_margin(12.0).show(ui, |ui| {
+                            ui.label("Attention : la bibliothèque complète de Steam n'a pas pu être lue (Steam a changé le format de son cache, ou n'a pas fini de démarrer). Seuls les jeux installés sont affichés. Lance Steam, attends qu'il soit prêt, puis F5.");
+                        });
+                    }
+                    let gap = 16.0;
+                    let cols = ((ui.available_width() + gap) / (self.st.card_w + gap)).floor().max(1.0);
+                    let w = ((ui.available_width() - (cols - 1.0) * gap) / cols).floor();
+                    let c = cols as usize;
+                    let key = |k| ctx.input(|i| i.key_pressed(k));
+                    if popup || n == 0 {
+                    } else if search_focused {
+                        if key(egui::Key::Enter) {
+                            if !q.is_empty() {
+                                launch = Some(order[self.sel.unwrap_or(0)]);
+                            }
+                        } else if key(egui::Key::ArrowDown) {
+                            ctx.memory_mut(|m| m.focused().map(|id| m.surrender_focus(id)));
+                            (self.sel, self.sel_moved) = (Some(0), true);
+                        }
+                    } else if ctx.memory(|m| m.focused().is_none()) {
+                        if key(egui::Key::Enter) {
+                            launch = self.sel.map(|s| order[s]);
+                        } else {
+                            let s = self.sel;
+                            let new = if key(egui::Key::ArrowRight) {
+                                Some(s.map_or(0, |s| (s + 1).min(n - 1)))
+                            } else if key(egui::Key::ArrowLeft) {
+                                Some(s.map_or(0, |s| s.saturating_sub(1)))
+                            } else if key(egui::Key::ArrowDown) {
+                                Some(s.map_or(0, |s| (s + c).min(n - 1)))
+                            } else if key(egui::Key::ArrowUp) {
+                                Some(s.map_or(0, |s| s.saturating_sub(c)))
+                            } else {
+                                None
+                            };
+                            if new.is_some() {
+                                (self.sel, self.sel_moved) = (new, true);
+                            }
+                        }
+                    }
+
+                    let mut k = 0;
+                    if blocks.is_empty() {
+                        blocks.push(("Aucun jeu à afficher".into(), vec![]));
+                    }
+                    for (bi, (title, list)) in blocks.iter().enumerate() {
+                        if bi == 0 {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
+                                ui.label(RichText::new(title.as_str()).font(FontId::new(20.0, gras())).color(Color32::WHITE));
+                                if !list.is_empty() {
+                                    ui.label(RichText::new(list.len().to_string()).size(16.0).color(DOUX));
+                                }
+                                ui.add_space(14.0);
+                                for (i, label) in [(2usize, "Temps de jeu"), (1, "Récents"), (0, "A–Z")] {
+                                    if pill(ui, label, None, self.st.sort == i, SURFACE).clicked() {
+                                        self.st.sort = i;
+                                        self.sel = None;
+                                        dirty = true;
+                                    }
+                                }
+                                let (d, _) = ui.allocate_exact_size(Vec2::new(18.0, 34.0), Sense::hover());
+                                ui.painter().vline(d.center().x, d.center().y - 10.0..=d.center().y + 10.0, egui::Stroke::new(1.0, Color32::from_white_alpha(40)));
+                                let mut filters = vec![("Tous", Filter::All), ("Installés", Filter::Installed), ("Favoris", Filter::Fav)];
+                                if self.st.hidden.is_empty() && self.filter == Filter::Hidden {
+                                    self.filter = Filter::All;
+                                } else if !self.st.hidden.is_empty() {
+                                    filters.push(("Masqués", Filter::Hidden));
+                                }
+                                for (label, f) in filters {
+                                    if pill(ui, label, None, self.filter == f, Color32::TRANSPARENT).clicked() {
+                                        self.filter = f;
+                                        self.sel = None;
+                                    }
+                                }
+                            });
+                            ui.add_space(4.0);
+                        } else {
+                            ui.add_space(12.0);
+                            section_title(ui, title, Some(list.len()));
+                        }
+                        for row in list.chunks(c) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                for &i in row {
+                                    let selected = self.sel == Some(k);
+                                    if let Some(a) = self.card(ui, i, w, accent, selected, tab == TOUT) {
+                                        act = Some((i, a));
+                                    }
+                                    k += 1;
+                                }
+                            });
+                        }
+                    }
+                });
+            });
+
+            let off = scroll.state.clamped_offset().y;
+            let bar = egui::Rect::from_min_size(full.min, Vec2::new(full.width(), BARRE_H));
+            let fond = if vedette.is_some() { (off / 120.0).clamp(0.0, 1.0) } else { 1.0 };
+            ui.painter().rect_filled(bar, 0.0, FOND.gamma_multiply(fond));
+            ui.interact(bar, egui::Id::unique("barre"), Sense::click());
+            let inner = bar.shrink2(Vec2::new(MARGE - 8.0, 17.0));
+            let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
+            bar_ui.spacing_mut().item_spacing = Vec2::new(10.0, 0.0);
+            let dark = SURFACE.gamma_multiply(0.92);
+            if page == PAGE_JEUX {
+                let tabs: Vec<(usize, &str)> = [(0, "Steam"), (1, "Epic"), (2, "Autres"), (TOUT, "Tout")].into_iter().filter(|(i, _)| *i == TOUT || counts[*i] > 0).collect();
+                let start = bar_ui.cursor().min;
+                let shape = bar_ui.painter().add(egui::Shape::Noop);
+                bar_ui.add_space(4.0);
+                bar_ui.spacing_mut().item_spacing.x = 2.0;
+                for (i, name) in tabs {
+                    if pill(&mut bar_ui, name, Some(counts[i]), tab == i, Color32::TRANSPARENT).clicked() {
+                        self.st.tab = i;
+                        self.sel = None;
+                        dirty = true;
+                    }
+                }
+                bar_ui.add_space(4.0);
+                let end = bar_ui.cursor().min.x;
+                let r = egui::Rect::from_min_max(egui::pos2(start.x, inner.center().y - 21.0), egui::pos2(end, inner.center().y + 21.0));
+                bar_ui.painter().set(shape, egui::Shape::rect_filled(r, 21.0, dark));
+                bar_ui.spacing_mut().item_spacing.x = 10.0;
+            } else {
+                let t = if page == PAGE_PROFIL { "Profil" } else { "Réglages" };
+                bar_ui.label(RichText::new(t).font(FontId::new(26.0, titre())).color(Color32::WHITE));
+            }
+            let mut row_rect = None;
+            bar_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                row_rect = self.friends_row(ui, time, dark);
+                let sw = (ui.available_width() - 8.0).clamp(140.0, 260.0);
+                let (r, _) = ui.allocate_exact_size(Vec2::new(sw, 42.0), Sense::hover());
+                let focus = ui.memory(|m| m.focused() == Some(egui::Id::unique("recherche")));
+                ui.painter().rect_filled(r, 21.0, dark);
+                if focus {
+                    ui.painter().rect_stroke(r, 21.0, egui::Stroke::new(1.5, accent), egui::StrokeKind::Inside);
+                }
+                draw_search(ui.painter(), egui::pos2(r.min.x + 22.0, r.center().y), DOUX);
+                let te = egui::TextEdit::singleline(&mut self.query).id(egui::Id::unique("recherche")).frame(egui::Frame::NONE).hint_text("Rechercher").desired_width(sw - 60.0).font(FontId::proportional(15.0)).align(egui::Align2::LEFT_CENTER).margin(egui::Margin::ZERO);
+                let field = egui::Rect::from_min_max(egui::pos2(r.min.x + 38.0, r.min.y + 4.0), egui::pos2(r.max.x - 16.0, r.max.y - 4.0));
+                let resp = ui.put(field, te).on_hover_text("Tu peux aussi taper directement, sans cliquer ici");
+                if std::mem::take(&mut self.focus_search) {
+                    resp.request_focus();
+                }
+                if resp.changed() {
+                    self.sel = None;
+                    if self.st.page != PAGE_JEUX {
+                        self.st.page = PAGE_JEUX;
+                        self.st.tab = TOUT;
+                        dirty = true;
+                    }
+                }
+            });
+
+            if self.friends_open {
+                match row_rect {
+                    Some(anchor) => {
+                        let panel = self.friends_panel(ctx, anchor, time);
+                        let click = ctx.input(|i| if i.pointer.any_click() { i.pointer.interact_pos() } else { None });
+                        if let (Some(pos), Some(panel)) = (click, panel) {
+                            if !panel.contains(pos) && !anchor.contains(pos) {
+                                self.friends_open = false;
+                            }
+                        }
+                    }
+                    None => self.friends_open = false,
+                }
+            }
+
             if let Some((text, until)) = &self.toast {
-                if ui.input(|i| i.time) < *until {
+                if time < *until {
                     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("toast")));
                     let galley = p.layout_no_wrap(text.clone(), FontId::proportional(14.0), Color32::WHITE);
-                    let r = egui::Rect::from_center_size(egui::pos2(full.center().x, full.max.y - 34.0), galley.size() + Vec2::new(28.0, 16.0));
-                    p.rect_filled(r, 8.0, SURFACE);
-                    p.rect_stroke(r, 8.0, egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
-                    p.galley(r.min + Vec2::new(14.0, 8.0), galley, Color32::WHITE);
+                    let r = egui::Rect::from_center_size(egui::pos2(full.center().x, full.max.y - 36.0), galley.size() + Vec2::new(32.0, 18.0));
+                    p.rect_filled(r, r.height() / 2.0, SURFACE);
+                    p.rect_stroke(r, r.height() / 2.0, egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
+                    p.galley(r.min + Vec2::new(16.0, 9.0), galley, Color32::WHITE);
                     ctx.request_repaint_after(std::time::Duration::from_millis(300));
                 } else {
                     self.toast = None;
                 }
             }
-            if self.st.scope == 3 {
-                self.profile(ui, accent, &mut rescan);
-                return;
+            if let Some(i) = launch {
+                act = Some((i, Act::Play));
             }
-            if self.games.is_empty() {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(50.0);
-                    ui.label(RichText::new("Aucun jeu trouvé sur ce PC").size(24.0).strong());
-                    ui.add_space(12.0);
-                    for (ok, t) in &self.diag {
-                        ui.label(RichText::new(format!("{}  {t}", if *ok { "OK" } else { "Non" })).size(15.0).color(if *ok { Color32::from_rgb(0x4a, 0xde, 0x80) } else { accent }));
-                    }
-                    ui.add_space(12.0);
-                    ui.label(RichText::new("Installe Steam ou Epic Games, lance-les une fois, puis appuie sur F5.\nOu ajoute un jeu à la main.").color(Color32::GRAY));
-                    ui.add_space(10.0);
-                    if ui.button("Ouvrir le profil").clicked() {
-                        self.st.scope = 3;
-                        dirty = true;
-                    }
-                });
-                return;
+            if let Some((i, a)) = act {
+                self.act(ctx, i, a);
             }
-            if LIBRARY_UNREADABLE.load(Relaxed) && self.games.iter().any(|g| g.store == Store::Steam) {
-                egui::Frame::new().fill(accent.gamma_multiply(0.22)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
-                    ui.label("Attention : la bibliothèque complète de Steam n'a pas pu être lue (Steam a changé le format de son cache, ou n'a pas fini de démarrer). Seuls les jeux installés sont affichés. Lance Steam, attends qu'il soit prêt, puis F5.");
-                });
-                ui.add_space(8.0);
-            }
-            let q = self.query.to_lowercase();
-            let scope = self.st.scope;
-            let show_hidden = self.filter == Filter::Hidden;
-            let mut idx: Vec<usize> = (0..self.games.len())
-                .filter(|&i| {
-                    let g = &self.games[i];
-                    self.st.hidden.contains(&g.id) == show_hidden
-                        && (scope == 2 || g.group() == scope)
-                        && g.name.to_lowercase().contains(&q)
-                        && match self.filter {
-                            Filter::All | Filter::Hidden => true,
-                            Filter::Installed => g.installed,
-                            Filter::Fav => self.st.favs.contains(&g.id),
-                        }
-                })
-                .collect();
-            let last = |g: &Game| g.last_played.max(*self.st.last.get(&g.id).unwrap_or(&0));
-            idx.sort_by_key(|&i| {
-                let g = &self.games[i];
-                let first = match self.st.sort {
-                    1 => last(g),
-                    2 => g.playtime as u64,
-                    _ => 0,
-                };
-                (std::cmp::Reverse(first), g.name.to_lowercase())
-            });
-            if idx.is_empty() {
-                ui.centered_and_justified(|ui| ui.label(RichText::new("Aucun jeu à afficher").color(Color32::GRAY).size(16.0)));
-                return;
-            }
-            let mut blocks: Vec<(String, Vec<usize>)> = vec![];
-            for (grp, who) in [(0, "Steam"), (1, "Famille Steam"), (4, "Epic"), (5, "Autres")] {
-                for (inst, what) in [(true, "Installés"), (false, "À installer")] {
-                    let list: Vec<usize> = idx.iter().copied().filter(|&i| self.games[i].group() == grp && self.games[i].installed == inst).collect();
-                    if !list.is_empty() {
-                        blocks.push((if scope == 2 { format!("{who}, {}", what.to_lowercase()) } else { what.to_string() }, list));
-                    }
-                }
-            }
-            let order: Vec<usize> = blocks.iter().flat_map(|b| b.1.iter().copied()).collect();
-            let n = order.len();
-            self.sel = self.sel.filter(|&s| s < n);
-            let vedette_i = if q.is_empty() && self.filter == Filter::All {
-                idx.iter().copied().filter(|&i| self.games[i].installed && (last(&self.games[i]) > 0 || self.games[i].playtime > 0)).max_by_key(|&i| {
-                    let g = &self.games[i];
-                    (last(g), g.playtime)
-                })
-            } else {
-                None
-            };
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                let gap = 14.0;
-                ui.spacing_mut().item_spacing = Vec2::splat(gap);
-                let cols = ((ui.available_width() + gap) / (self.st.card_w + gap)).floor().max(1.0);
-                let w = ((ui.available_width() - (cols - 1.0) * gap) / cols).floor();
-
-                let c = cols as usize;
-                let key = |k| ctx.input(|i| i.key_pressed(k));
-                let mut launch = None;
-                if popup {
-                } else if search_enter {
-                    if !q.is_empty() {
-                        launch = Some(order[self.sel.unwrap_or(0)]);
-                    }
-                } else if search_focused {
-                    if key(egui::Key::ArrowDown) {
-                        ctx.memory_mut(|m| m.focused().map(|id| m.surrender_focus(id)));
-                        (self.sel, self.sel_moved) = (Some(0), true);
-                    }
-                } else if ctx.memory(|m| m.focused().is_none()) {
-                    if key(egui::Key::Enter) {
-                        launch = self.sel.map(|s| order[s]);
-                    } else {
-                        let s = self.sel;
-                        let new = if key(egui::Key::ArrowRight) {
-                            Some(s.map_or(0, |s| (s + 1).min(n - 1)))
-                        } else if key(egui::Key::ArrowLeft) {
-                            Some(s.map_or(0, |s| s.saturating_sub(1)))
-                        } else if key(egui::Key::ArrowDown) {
-                            Some(s.map_or(0, |s| (s + c).min(n - 1)))
-                        } else if key(egui::Key::ArrowUp) {
-                            Some(s.map_or(0, |s| s.saturating_sub(c)))
-                        } else {
-                            None
-                        };
-                        if new.is_some() {
-                            (self.sel, self.sel_moved) = (new, true);
-                        }
-                    }
-                }
-
-                if let Some(i) = vedette_i {
-                    if self.vedette(ui, i) {
-                        launch = Some(i);
-                    }
-                    ui.add_space(10.0);
-                }
-
-                let mut k = 0;
-                for (title, list) in &blocks {
-                    ui.label(RichText::new(format!("{title} ({})", list.len())).font(FontId::new(19.0, egui::FontFamily::Name("gras".into()))).color(Color32::WHITE));
-                    for row in list.chunks(c) {
-                        ui.horizontal(|ui| {
-                            for &i in row {
-                                let selected = self.sel == Some(k);
-                                self.card(ui, i, w, accent, selected);
-                                k += 1;
-                            }
-                        });
-                    }
-                    ui.add_space(12.0);
-                }
-                if let Some(i) = launch {
-                    self.act(ctx, i, Act::Play);
-                }
-            });
         });
 
         if dirty {
@@ -1764,7 +2513,7 @@ impl eframe::App for App {
         }
         if rescan {
             if manual {
-                self.no_cover.clear();
+                self.missing.clear();
             }
             self.last_scan = time;
             self.rescan(ctx);
@@ -1781,30 +2530,30 @@ mod tests {
     fn scan_timing() {
         let t = Instant::now();
         let root = steam_root().unwrap();
-        let o = steam_owned(&root, &collection_owned("").unwrap_or_default());
+        let o = steam_owned(&root);
         println!("owned {} en {:?}", o.len(), t.elapsed());
         let t = Instant::now();
-        let s = scan_steam("");
+        let s = scan_steam();
         println!("steam {} ({} installés) en {:?}", s.len(), s.iter().filter(|g| g.installed).count(), t.elapsed());
         let t = Instant::now();
         let e = scan_epic();
         println!("epic {} en {:?}", e.len(), t.elapsed());
         let titles: HashSet<_> = e.iter().map(|g| g.name.to_lowercase()).collect();
         assert_eq!(titles.len(), e.len(), "doublons Epic");
-        println!("famille installés: {:?}", s.iter().filter(|g| g.family).map(|g| &g.name).collect::<Vec<_>>());
         println!("à mettre à jour: {:?}", s.iter().filter(|g| g.update).map(|g| &g.name).collect::<Vec<_>>());
         assert!(s.iter().all(|g| g.installed || !g.update), "mise à jour sur un jeu non installé");
-        let c = collection_owned("").expect("collection Mes jeux");
-        let mut s2 = s.clone();
-        apply_family(&mut s2, &Some(c.clone()));
-        println!("collection {} jeux ; famille au total {} / {}", c.len(), s2.iter().filter(|g| g.family).count(), s2.len());
-        let have: HashSet<u32> = s2.iter().map(|g| g.id.trim_start_matches("steam:").parse().unwrap_or(0)).collect();
-        println!("collection absente de la liste: {:?}", c.iter().filter(|i| !have.contains(i)).collect::<Vec<_>>());
         assert!(o.len() > 100 && !e.is_empty());
         println!("avec temps de jeu: {} ; total {}", s.iter().filter(|g| g.playtime > 0).count(), fmt_time(s.iter().map(|g| g.playtime).sum()));
+        let heroes = s.iter().filter(|g| g.installed && cache_file(&root, g.id.trim_start_matches("steam:"), "library_hero.jpg").is_some()).count();
+        let logos = s.iter().filter(|g| g.installed && cache_file(&root, g.id.trim_start_matches("steam:"), "logo.png").is_some()).count();
+        println!("images en cache pour les installés : {heroes} library_hero.jpg, {logos} logo.png");
         println!("autres: {:?}", scan_other(&[]).iter().map(|g| (&g.name, &g.launch_url)).collect::<Vec<_>>());
         println!("profil: {:?}", steam_profile());
-        println!("compte: {:?} ; collections: {:?}", steam_user(&root), collections().iter().map(|c| (&c.0, c.1.len())).collect::<Vec<_>>());
+        println!("compte: {:?}", steam_user(&root));
+        let me = my_id64(&root).expect("compte connecté");
+        let amis = local_friends();
+        println!("amis lus en local : {} ; sans avatar : {}", amis.len(), amis.iter().filter(|f| f.avatar_hash().is_none()).count());
+        assert!(amis.iter().all(|f| f.id != me), "mon propre compte est dans les amis");
         assert!(steam_user(&root).is_some_and(|u| u.0.len() == 17), "compte connecté introuvable");
         println!("lignes: {:?} ; illisible: {}", setup_lines(), LIBRARY_UNREADABLE.load(Relaxed));
         assert!(!LIBRARY_UNREADABLE.load(Relaxed));
@@ -1819,12 +2568,39 @@ mod tests {
     }
 
     #[test]
-    fn coll_settings() {
-        assert_eq!(coll_name(""), Some("Mes jeux"));
-        assert_eq!(coll_name("-"), None);
-        assert_eq!(coll_name("Favoris"), Some("Favoris"));
-        assert!(collection_owned("-").is_none());
-        assert!(owned_for("-").is_none(), "« Aucune » ne doit pas retomber sur la liste du profil public");
+    fn friends_from_localconfig() {
+        let me = 76561197960265728u64 + 1000;
+        let vdf = "\"UserLocalConfigStore\"\n{\n\t\"friends\"\n\t{\n\t\t\"1000\"\n\t\t{\n\t\t\t\"name\"\t\t\"Moi\"\n\t\t\t\"avatar\"\t\t\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n\t\t}\n\t\t\"2000\"\n\t\t{\n\t\t\t\"name\"\t\t\"Zoé\"\n\t\t\t\"avatar\"\t\t\"fef49e7fa7e1997310d705b2a6158ff8dc1cdfeb\"\n\t\t\t\"NameHistory\"\n\t\t\t{\n\t\t\t\t\"0\"\t\t\"Ancien nom\"\n\t\t\t}\n\t\t}\n\t\t\"76561197960268728\"\n\t\t{\n\t\t\t\"name\"\t\t\"Alex\"\n\t\t\t\"avatar\"\t\t\"0000000000000000000000000000000000000000\"\n\t\t}\n\t\t\"103582791429521412\"\n\t\t{\n\t\t\t\"name\"\t\t\"Un groupe\"\n\t\t}\n\t\t\"3000\"\n\t\t{\n\t\t\t\"tag\"\t\t\"\"\n\t\t}\n\t\t\"PersonaName\"\t\t\"Moi\"\n\t}\n\t\"apps\"\n\t{\n\t\t\"4000\"\n\t\t{\n\t\t\t\"name\"\t\t\"Pas un ami\"\n\t\t}\n\t}\n}\n";
+        let f = parse_friends(vdf, me);
+        assert_eq!(f.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), vec!["Alex", "Zoé"], "ni moi, ni un groupe, ni une entrée sans nom, ni hors du bloc friends");
+        assert_eq!(f[1].id, 76561197960265728 + 2000, "numéro de compte converti en SteamID 64 bits");
+        assert_eq!(f[1].avatar_hash(), Some("fef49e7fa7e1997310d705b2a6158ff8dc1cdfeb"));
+        assert_eq!(f[0].avatar_hash(), None, "avatar vide de Steam");
+        assert_eq!(f[0].status(), None, "sans clé : pas de statut inventé");
+    }
+
+    #[test]
+    fn friends_from_api() {
+        let list = r#"{"friendslist":{"friends":[{"steamid":"76561197960265729","relationship":"friend"},{"steamid":"x"}]}}"#;
+        assert_eq!(parse_friend_list(list), vec!["76561197960265729".to_string()]);
+        let sum = r#"{"response":{"players":[{"steamid":"76561197960265729","personaname":"Léa","avatarhash":"ab","personastate":1,"gameextrainfo":"Apex Legends"},{"steamid":"76561197960265730","personaname":"Tom","personastate":0}]}}"#;
+        let p = parse_summaries(sum);
+        assert_eq!(p[0].status().as_deref(), Some("Joue à Apex Legends"));
+        assert_eq!(p[1].status().as_deref(), Some("Hors ligne"));
+        assert!(p[0].rank() < p[1].rank());
+        assert!(valid_key("0123456789ABCDEF0123456789abcdef"));
+        assert!(!valid_key("0123456789ABCDEF0123456789abcde\""), "pas de guillemet dans la config de curl");
+        assert!(!valid_key(""));
+    }
+
+    #[test]
+    fn hero_crop() {
+        let r = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 470.0));
+        let uv = cover_uv(Vec2::new(1920.0, 620.0), r);
+        assert!((uv.width() * 1920.0 / (uv.height() * 620.0) - 1000.0 / 470.0).abs() < 0.01, "même proportion que la zone");
+        assert!(uv.min.x > 0.0 && uv.max.x < 1.0 && uv.height() == 1.0);
+        assert_eq!(cap("il y a 3 jours"), "Il y a 3 jours");
+        assert_eq!(fmt_go(76_400_000_000), "76,4 Go");
     }
 
     #[test]

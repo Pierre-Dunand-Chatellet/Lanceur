@@ -34,7 +34,7 @@ jobs:
           mkdir -p "$HOME/.local/share/Steam"
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
-          "$RUNNER_TEMP/venv/bin/python" ci/faux_steam.py "$HOME/.local/share/Steam"
+          "$RUNNER_TEMP/venv/bin/python" ci/faux_steam.py "$HOME/.local/share/Steam" "$HOME/.cache/Lanceur/covers"
           export LIBGL_ALWAYS_SOFTWARE=1
           xvfb-run -a -s "-screen 0 1280x800x24" sh ci/capture_linux.sh linux
           cat "$RUNNER_TEMP/lanceur.log" || true
@@ -56,6 +56,7 @@ jobs:
           path: |
             Lanceur-linux-x86_64.tar.gz
             linux-steam.png
+            linux-amis.png
             linux-profil.png
             linux-recherche.png
             lanceur.log
@@ -110,10 +111,10 @@ jobs:
           mkdir -p "$HOME/Library/Application Support/Steam"
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
-          "$RUNNER_TEMP/venv/bin/python" ci/faux_steam.py "$HOME/Library/Application Support/Steam"
+          "$RUNNER_TEMP/venv/bin/python" ci/faux_steam.py "$HOME/Library/Application Support/Steam" "$HOME/Library/Caches/Lanceur/covers"
           sh ci/capture_macos.sh macos-steam.png
           mkdir -p "$HOME/Library/Application Support/Lanceur"
-          echo '{"scope":3}' > "$HOME/Library/Application Support/Lanceur/state.json"
+          echo '{"page":1}' > "$HOME/Library/Application Support/Lanceur/state.json"
           sh ci/capture_macos.sh macos-profil.png
           cat "$RUNNER_TEMP/lanceur.log" || true
           ls -la "$HOME/Library/Application Support/Lanceur" "$HOME/Library/Caches/Lanceur" || true
