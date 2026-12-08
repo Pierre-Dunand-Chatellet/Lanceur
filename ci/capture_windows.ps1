@@ -14,17 +14,47 @@ public static class U {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+    public delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr l);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    public static System.Collections.Generic.List<string> Fenetres(uint pid) {
+        var l = new System.Collections.Generic.List<string>();
+        EnumWindows((h, x) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid) { var sb = new System.Text.StringBuilder(256); GetWindowText(h, sb, 256); l.Add(h.ToString() + " visible=" + IsWindowVisible(h) + " titre='" + sb.ToString() + "'"); } return true; }, IntPtr.Zero);
+        return l;
+    }
 }
 "@
 [U]::SetProcessDPIAware() | Out-Null
 
+function Ecran([string]$nom) {
+    $r = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $b = New-Object System.Drawing.Bitmap $r.Width, $r.Height
+    $g = [System.Drawing.Graphics]::FromImage($b)
+    $g.CopyFromScreen(0, 0, 0, 0, $b.Size)
+    $b.Save((Join-Path $Sortie $nom), [System.Drawing.Imaging.ImageFormat]::Png)
+    $g.Dispose(); $b.Dispose()
+}
+Write-Host "Session $([System.Diagnostics.Process]::GetCurrentProcess().SessionId), interactive=$([Environment]::UserInteractive), ecran $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+Get-ChildItem (Split-Path $Exe) | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
 $journal = Join-Path $Sortie "lanceur.log"
 $p = Start-Process -FilePath $Exe -PassThru -RedirectStandardError $journal -RedirectStandardOutput (Join-Path $Sortie "lanceur-out.log")
-Start-Sleep 12
-if ($p.HasExited) { Write-Host "L'APPLI S'EST ARRETEE (code $($p.ExitCode))"; Get-Content $journal; exit 1 }
 $h = [IntPtr]::Zero
-for ($i = 0; $i -lt 20 -and $h -eq [IntPtr]::Zero; $i++) { $h = [U]::FindWindow($null, "Lanceur"); Start-Sleep -Milliseconds 500 }
-if ($h -eq [IntPtr]::Zero) { Write-Host "Fenetre introuvable"; exit 1 }
+for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero -and -not $p.HasExited; $i++) {
+    Start-Sleep -Milliseconds 750
+    $h = [U]::FindWindow($null, "Lanceur")
+}
+Write-Host "Apres $([int]($i * 0.75)) s : fenetre=$h, en marche=$(-not $p.HasExited)"
+if ($p.HasExited) { Write-Host "L'APPLI S'EST ARRETEE (code $($p.ExitCode))"; Get-Content $journal; Ecran "windows-ecran.png"; exit 1 }
+if ($h -eq [IntPtr]::Zero) {
+    Write-Host "Fenetre introuvable. Fenetres du processus :"
+    [U]::Fenetres([uint32]$p.Id) | ForEach-Object { Write-Host "  $_" }
+    $p.Refresh(); Write-Host "MainWindowHandle=$($p.MainWindowHandle) titre='$($p.MainWindowTitle)' repond=$($p.Responding)"
+    Ecran "windows-ecran.png"
+    exit 1
+}
+Start-Sleep 3
 [U]::SetForegroundWindow($h) | Out-Null
 $o = New-Object U+POINT
 [U]::ClientToScreen($h, [ref]$o) | Out-Null
