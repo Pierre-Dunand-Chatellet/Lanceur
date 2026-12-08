@@ -19,6 +19,7 @@ public static class U {
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr apres, int x, int y, int w, int hh, uint f);
     public static System.Collections.Generic.List<string> Fenetres(uint pid) {
         var l = new System.Collections.Generic.List<string>();
         EnumWindows((h, x) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid) { var sb = new System.Text.StringBuilder(256); GetWindowText(h, sb, 256); l.Add(h.ToString() + " visible=" + IsWindowVisible(h) + " titre='" + sb.ToString() + "'"); } return true; }, IntPtr.Zero);
@@ -43,7 +44,8 @@ $p = Start-Process -FilePath $Exe -PassThru -RedirectStandardError $journal -Red
 $h = [IntPtr]::Zero
 for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero -and -not $p.HasExited; $i++) {
     Start-Sleep -Milliseconds 750
-    $h = [U]::FindWindow($null, "Lanceur")
+    $p.Refresh()
+    if ($p.MainWindowTitle -eq "Lanceur") { $h = $p.MainWindowHandle }
 }
 Write-Host "Apres $([int]($i * 0.75)) s : fenetre=$h, en marche=$(-not $p.HasExited)"
 if ($p.HasExited) { Write-Host "L'APPLI S'EST ARRETEE (code $($p.ExitCode))"; Get-Content $journal; Ecran "windows-ecran.png"; exit 1 }
@@ -54,6 +56,7 @@ if ($h -eq [IntPtr]::Zero) {
     Ecran "windows-ecran.png"
     exit 1
 }
+[U]::SetWindowPos($h, [IntPtr]::Zero, 0, 0, 0, 0, 0x0015) | Out-Null
 Start-Sleep 3
 [U]::SetForegroundWindow($h) | Out-Null
 $o = New-Object U+POINT
