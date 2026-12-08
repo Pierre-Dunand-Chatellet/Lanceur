@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering::Relaxed},
         mpsc, Arc, Mutex,
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -131,11 +131,13 @@ struct State {
     win: Option<[f32; 2]>,
     maximized: bool,
     custom: Vec<(String, String)>,
+    #[serde(skip_serializing_if = "String::is_empty")]
     api_key: String,
+    motion: usize,
 }
 impl Default for State {
     fn default() -> Self {
-        State { favs: HashSet::new(), last: HashMap::new(), accent: 0, card_w: 170.0, page: 0, tab: 0, sort: 2, hidden: HashSet::new(), on_launch: 0, win: None, maximized: false, custom: vec![], api_key: String::new() }
+        State { favs: HashSet::new(), last: HashMap::new(), accent: 0, card_w: 170.0, page: 0, tab: 0, sort: 2, hidden: HashSet::new(), on_launch: 0, win: None, maximized: false, custom: vec![], api_key: String::new(), motion: 0 }
     }
 }
 fn state_path() -> PathBuf {
@@ -765,6 +767,8 @@ struct CatItem {
     ns: String,
     app: String,
     image: Option<String>,
+    wide: Option<String>,
+    logo: Option<String>,
 }
 
 fn epic_data() -> PathBuf {
@@ -774,10 +778,14 @@ fn epic_data() -> PathBuf {
 
 fn epic_catalog() -> HashMap<String, CatItem> {
     use base64::Engine;
+    let Ok(raw) = fs::read(epic_data().join(r"Catalog\catcache.bin")) else { return HashMap::new() };
+    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(raw.iter().copied().filter(|c| !c.is_ascii_whitespace()).collect::<Vec<_>>()) else { return HashMap::new() };
+    parse_catalog(&bytes)
+}
+
+fn parse_catalog(bytes: &[u8]) -> HashMap<String, CatItem> {
     let mut out = HashMap::new();
-    let Ok(raw) = fs::read(epic_data().join(r"Catalog\catcache.bin")) else { return out };
-    let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(raw.iter().copied().filter(|c| !c.is_ascii_whitespace()).collect::<Vec<_>>()) else { return out };
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return out };
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(bytes) else { return out };
     for e in v.as_array().into_iter().flatten() {
         let is_game = e["categories"].as_array().is_some_and(|a| a.iter().any(|c| c["path"] == "games"));
         let s = |x: &serde_json::Value| x.as_str().unwrap_or("").to_string();
@@ -788,12 +796,20 @@ fn epic_catalog() -> HashMap<String, CatItem> {
             ns: s(&e["namespace"]),
             app: s(&e["releaseInfo"][0]["appId"]),
             image: img("DieselGameBoxTall").or_else(|| img("DieselGameBox")),
+            wide: img("DieselStoreFrontWide").or_else(|| img("OfferImageWide")).or_else(|| img("DieselGameBox")),
+            logo: img("DieselGameBoxLogo"),
         };
         if is_game && !item.app.is_empty() && !item.title.contains("Public Testing") {
             out.insert(s(&e["id"]), item);
         }
     }
     out
+}
+
+fn epic_art(c: &CatItem, app: &str) -> (Vec<Src>, Vec<Src>) {
+    let hero = c.wide.clone().map(|u| Src::Url(u, format!("epic_{app}_hero.jpg"))).into_iter().collect();
+    let logo = c.logo.clone().map(|u| Src::Url(u, format!("epic_{app}_logo.png"))).into_iter().collect();
+    (hero, logo)
 }
 
 fn epic_title(t: &str) -> String {
@@ -837,6 +853,7 @@ fn scan_epic() -> Vec<Game> {
         let dir = Some(backslashes(Path::new(&s("InstallLocation")))).filter(|d| !d.as_os_str().is_empty());
         let mut covers: Vec<Src> = cat.get(&item).and_then(|c| c.image.clone()).map(|u| Src::Url(u, format!("epic_{app}.jpg"))).into_iter().collect();
         covers.extend(dir.clone().map(Src::Dir));
+        let (hero, logo) = cat.get(&item).map(|c| epic_art(c, &app)).unwrap_or_default();
         seen.insert(app.clone());
         out.push(Game {
             id: format!("epic:{app}"),
@@ -848,6 +865,8 @@ fn scan_epic() -> Vec<Game> {
             covers,
             dir,
             size: v["InstallSize"].as_u64().unwrap_or(0),
+            hero,
+            logo,
             ..Default::default()
         });
     }
@@ -863,6 +882,8 @@ fn scan_epic() -> Vec<Game> {
             name: c.title.clone(),
             store: Store::Epic,
             covers: c.image.clone().map(|u| Src::Url(u, format!("epic_{}.jpg", c.app))).into_iter().collect(),
+            hero: epic_art(c, &c.app).0,
+            logo: epic_art(c, &c.app).1,
             ..Default::default()
         });
     }
@@ -1091,7 +1112,15 @@ struct App {
     friends_gen: Arc<AtomicUsize>,
     friends_open: bool,
     key_edit: String,
+    api_key: String,
+    key_stored: bool,
     view: Option<(usize, usize, String, u8, usize)>,
+    shown: HashMap<String, f64>,
+    kbd_at: f64,
+    fade_t0: f64,
+    hero_t0: f64,
+    hero_id: Option<String>,
+    fade_all: bool,
 }
 
 fn gras() -> egui::FontFamily {
@@ -1110,6 +1139,88 @@ fn apply_theme(ctx: &egui::Context, accent: Color32) {
     v.widgets.hovered.bg_stroke.color = accent;
     ctx.set_visuals(v);
     ctx.all_styles_mut(|s| s.animation_time = 0.0);
+}
+
+static MOUVEMENT: AtomicU8 = AtomicU8::new(0);
+static CLAVIER: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy)]
+struct Tween {
+    key: usize,
+    from: f32,
+    to: f32,
+    t0: f64,
+    secs: f32,
+}
+
+impl Tween {
+    fn at(&self, now: f64) -> f32 {
+        let t = ((now - self.t0) as f32 / self.secs.max(0.001)).clamp(0.0, 1.0);
+        self.from + (self.to - self.from) * egui::emath::easing::cubic_out(t)
+    }
+}
+
+fn tween(ctx: &egui::Context, id: egui::Id, key: usize, target: f32, secs: f32, moves: bool) -> f32 {
+    let now = ctx.input(|i| i.time);
+    let level = MOUVEMENT.load(Relaxed);
+    let instant = level == 2 || (moves && level == 1) || CLAVIER.load(Relaxed);
+    let prev = ctx.data(|d| d.get_temp::<Tween>(id));
+    let t = match prev {
+        Some(p) if p.key != key && !instant => Tween { key, from: p.at(now), to: target, t0: now, secs },
+        Some(p) if p.key == key && p.at(now) != p.to => Tween { to: target, from: p.from + target - p.to, ..p },
+        _ => Tween { key, from: target, to: target, t0: now, secs },
+    };
+    ctx.data_mut(|d| d.insert_temp(id, t));
+    let v = t.at(now);
+    if v != target {
+        ctx.request_repaint();
+    }
+    v
+}
+
+fn fade(ctx: &egui::Context, id: egui::Id, on: bool, secs: f32) -> f32 {
+    tween(ctx, id, on as usize, if on { 1.0 } else { 0.0 }, secs, false)
+}
+
+fn since(ctx: &egui::Context, t0: f64, secs: f32) -> f32 {
+    if MOUVEMENT.load(Relaxed) == 2 {
+        return 1.0;
+    }
+    let t = ((ctx.input(|i| i.time) - t0) as f32 / secs).clamp(0.0, 1.0);
+    if t < 1.0 {
+        ctx.request_repaint();
+    }
+    egui::emath::easing::cubic_out(t)
+}
+
+fn press(ctx: &egui::Context, r: &egui::Response) -> f32 {
+    let down = r.is_pointer_button_down_on();
+    tween(ctx, r.id.with("appui"), down as usize, if down { 0.96 } else { 1.0 }, 0.1, true)
+}
+
+fn moves() -> bool {
+    MOUVEMENT.load(Relaxed) == 0
+}
+
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    a.lerp_to_gamma(b, t.clamp(0.0, 1.0))
+}
+
+fn overlap(a: egui::Rect, b: egui::Rect) -> f32 {
+    let i = a.intersect(b);
+    if i.is_positive() {
+        (i.width() * i.height()) / (b.width() * b.height()).max(1.0)
+    } else {
+        0.0
+    }
+}
+
+fn indicator(ctx: &egui::Context, id: egui::Id, key: usize, target: egui::Rect, secs: f32) -> egui::Rect {
+    let x0 = tween(ctx, id.with(0), key, target.min.x, secs, true);
+    let y0 = tween(ctx, id.with(1), key, target.min.y, secs, true);
+    let x1 = tween(ctx, id.with(2), key, target.max.x, secs, true);
+    let y1 = tween(ctx, id.with(3), key, target.max.y, secs, true);
+    egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1))
 }
 
 fn gradient(p: &egui::Painter, r: egui::Rect, a: Color32, b: Color32, horizontal: bool) {
@@ -1134,6 +1245,8 @@ fn cover_uv(tex: Vec2, r: egui::Rect) -> egui::Rect {
         egui::Rect::from_min_max(egui::pos2(0.0, (1.0 - h) * 0.3), egui::pos2(1.0, (1.0 - h) * 0.3 + h))
     }
 }
+
+type Dessin = fn(&egui::Painter, egui::Pos2, Color32);
 
 fn draw_star(p: &egui::Painter, c: egui::Pos2, r: f32, filled: bool, col: Color32) {
     use std::f32::consts::PI;
@@ -1200,8 +1313,9 @@ fn draw_play(p: &egui::Painter, c: egui::Pos2, col: Color32) {
     p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(-4.0, -6.5), c + Vec2::new(6.5, 0.0), c + Vec2::new(-4.0, 6.5)], col, egui::Stroke::NONE));
 }
 
-fn draw_download(p: &egui::Painter, c: egui::Pos2, col: Color32) {
-    p.circle_filled(c, 24.0, Color32::from_black_alpha(190));
+fn draw_download(p: &egui::Painter, c: egui::Pos2, col: Color32, a: f32) {
+    let col = col.gamma_multiply(a);
+    p.circle_filled(c, 24.0, Color32::from_black_alpha((190.0 * a) as u8));
     p.circle_stroke(c, 24.0, egui::Stroke::new(2.0, col));
     let s = egui::Stroke::new(3.0, col);
     p.line_segment([c + Vec2::new(0.0, -10.0), c + Vec2::new(0.0, 7.0)], s);
@@ -1210,46 +1324,64 @@ fn draw_download(p: &egui::Painter, c: egui::Pos2, col: Color32) {
     p.line_segment([c + Vec2::new(-9.0, 13.0), c + Vec2::new(9.0, 13.0)], s);
 }
 
-fn nav_button(ui: &mut egui::Ui, active: bool, tip: &str, draw: fn(&egui::Painter, egui::Pos2, Color32)) -> egui::Response {
+fn nav_button(ui: &mut egui::Ui, active: Option<bool>, tip: &str) -> (egui::Response, f32) {
     let (r, resp) = ui.allocate_exact_size(Vec2::splat(44.0), Sense::click());
-    let p = ui.painter();
-    if active {
-        p.rect_filled(r, 12.0, Color32::WHITE);
-    } else if resp.hovered() {
-        p.rect_filled(r, 12.0, Color32::from_white_alpha(20));
+    resp.widget_info(|| match active {
+        Some(a) => egui::WidgetInfo::selected(egui::Role::Tab, true, a, tip),
+        None => egui::WidgetInfo::labeled(egui::Role::Button, true, tip),
+    });
+    let active = active == Some(true);
+    let h = fade(ui.ctx(), resp.id.with("survol"), resp.hovered() && !active, 0.12);
+    if h > 0.0 {
+        ui.painter().rect_filled(r, 12.0, Color32::from_white_alpha((20.0 * h) as u8));
     }
-    let col = if active {
-        FOND
-    } else if resp.hovered() {
-        Color32::WHITE
-    } else {
-        DOUX
-    };
-    draw(p, r.center(), col);
-    resp.on_hover_text(tip)
+    (resp.on_hover_text(tip), h)
 }
 
-fn pill(ui: &mut egui::Ui, label: &str, count: Option<usize>, active: bool, idle: Color32) -> egui::Response {
-    let lg = ui.painter().layout_no_wrap(label.to_string(), FontId::new(14.0, gras()), if active { FOND } else { Color32::WHITE });
-    let cg = count.map(|c| ui.painter().layout_no_wrap(c.to_string(), FontId::proportional(13.0), if active { GRIS_SUR_BLANC } else { DOUX }));
-    let w = 32.0 + lg.size().x + cg.as_ref().map_or(0.0, |g| 7.0 + g.size().x);
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
-    let fill = if active {
-        Color32::WHITE
-    } else if resp.hovered() {
-        Color32::from_white_alpha(30)
-    } else {
-        idle
-    };
-    let p = ui.painter();
-    p.rect_filled(r, 17.0, fill);
-    let x = r.min.x + 16.0;
-    let lw = lg.size().x;
-    p.galley(egui::pos2(x, r.center().y - lg.size().y / 2.0), lg, Color32::WHITE);
-    if let Some(g) = cg {
-        p.galley(egui::pos2(x + lw + 7.0, r.center().y - g.size().y / 2.0), g, DOUX);
+fn pill_row(ui: &mut egui::Ui, id: egui::Id, items: &[(&str, Option<usize>)], active: Option<usize>, idle: Color32, role: egui::Role) -> Option<usize> {
+    let font = FontId::new(14.0, gras());
+    let mut cells = vec![];
+    for (k, (label, count)) in items.iter().enumerate() {
+        let lg = ui.painter().layout_no_wrap(label.to_string(), font.clone(), Color32::PLACEHOLDER);
+        let cg = count.map(|c| ui.painter().layout_no_wrap(c.to_string(), FontId::proportional(13.0), Color32::PLACEHOLDER));
+        let w = 32.0 + lg.size().x + cg.as_ref().map_or(0.0, |g| 7.0 + g.size().x);
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 34.0), Sense::click());
+        let on = active == Some(k);
+        let name = match count {
+            Some(c) => format!("{label}, {c}"),
+            None => label.to_string(),
+        };
+        resp.widget_info(|| egui::WidgetInfo::selected(role, true, on, &name));
+        let h = fade(ui.ctx(), id.with(("survol", k)), resp.hovered() && !on, 0.12);
+        cells.push((r, resp, lg, cg, h));
     }
-    resp
+    let p = ui.painter();
+    for (r, _, _, _, h) in &cells {
+        if idle != Color32::TRANSPARENT {
+            p.rect_filled(*r, 17.0, idle);
+        }
+        if *h > 0.0 {
+            p.rect_filled(*r, 17.0, Color32::from_white_alpha((30.0 * h) as u8));
+        }
+    }
+    let ind = active.and_then(|a| cells.get(a).map(|c| (a, c.0))).map(|(a, r)| indicator(ui.ctx(), id, a, r, 0.22));
+    if let Some(r) = ind {
+        p.rect_filled(r, 17.0, Color32::WHITE);
+    }
+    let mut clicked = None;
+    for (k, (r, resp, lg, cg, _)) in cells.into_iter().enumerate() {
+        let cov = ind.map_or(0.0, |i| overlap(i, r));
+        let x = r.min.x + 16.0;
+        let lw = lg.size().x;
+        p.galley(egui::pos2(x, r.center().y - lg.size().y / 2.0), lg, mix(Color32::WHITE, FOND, cov));
+        if let Some(g) = cg {
+            p.galley(egui::pos2(x + lw + 7.0, r.center().y - g.size().y / 2.0), g, mix(DOUX, GRIS_SUR_BLANC, cov));
+        }
+        if resp.clicked() {
+            clicked = Some(k);
+        }
+    }
+    clicked
 }
 
 fn one_line(p: &egui::Painter, text: &str, font: FontId, col: Color32, w: f32) -> std::sync::Arc<egui::Galley> {
@@ -1282,9 +1414,13 @@ fn section_title(ui: &mut egui::Ui, t: &str, count: Option<usize>) {
     });
 }
 
-fn round_image(ui: &egui::Ui, tex: Option<&TextureHandle>, r: egui::Rect, name: &str) {
+fn round_image(ui: &egui::Ui, tex: Option<&TextureHandle>, r: egui::Rect, name: &str, a: f32) {
     match tex {
-        Some(t) => egui::Image::new(t).corner_radius(r.width() / 2.0).paint_at(ui, r),
+        Some(t) if a >= 1.0 => egui::Image::new(t).corner_radius(r.width() / 2.0).paint_at(ui, r),
+        Some(t) => {
+            round_image(ui, None, r, name, 1.0);
+            egui::Image::new(t).corner_radius(r.width() / 2.0).tint(Color32::WHITE.gamma_multiply(a)).paint_at(ui, r);
+        }
         None => {
             let h = name.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
             ui.painter().circle_filled(r.center(), r.width() / 2.0, Color32::from_rgb(50 + (h % 50) as u8, 50 + ((h >> 8) % 40) as u8, 70 + ((h >> 16) % 50) as u8));
@@ -1315,6 +1451,23 @@ impl App {
         st.tab = st.tab.min(3);
         st.sort = st.sort.min(2);
         st.on_launch = st.on_launch.min(2);
+        st.motion = st.motion.min(2);
+        MOUVEMENT.store(st.motion as u8, Relaxed);
+        let (api_key, key_stored) = if st.api_key.is_empty() {
+            match plat::key_load() {
+                Some(k) => (k, true),
+                None => (String::new(), false),
+            }
+        } else {
+            let k = std::mem::take(&mut st.api_key);
+            if plat::key_save(&k) {
+                save_state(&st);
+                (k, true)
+            } else {
+                st.api_key = k.clone();
+                (k, false)
+            }
+        };
         st.accent = st.accent.min(ACCENTS.len() - 1);
         st.card_w = if st.card_w.is_finite() { st.card_w.clamp(120.0, 260.0) } else { 170.0 };
         cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
@@ -1328,8 +1481,8 @@ impl App {
             cc.egui_ctx.load_texture("avatar", color_image(i), egui::TextureOptions::LINEAR)
         });
         let friends_gen = Arc::new(AtomicUsize::new(0));
-        let friends_rx = spawn_friends(cc.egui_ctx.clone(), st.api_key.clone(), friends_gen.clone());
-        let key_edit = st.api_key.clone();
+        let friends_rx = spawn_friends(cc.egui_ctx.clone(), api_key.clone(), friends_gen.clone());
+        let key_edit = api_key.clone();
         let mut app = App {
             games,
             tex: HashMap::new(),
@@ -1361,7 +1514,15 @@ impl App {
             friends_gen,
             friends_open: false,
             key_edit,
+            api_key,
+            key_stored,
             view: None,
+            shown: HashMap::new(),
+            kbd_at: -1.0,
+            fade_t0: -1.0,
+            hero_t0: -1.0,
+            hero_id: None,
+            fade_all: false,
         };
         app.diag = setup_lines();
         app
@@ -1370,7 +1531,7 @@ impl App {
     fn restart_friends(&mut self, ctx: &egui::Context) {
         self.friends_gen.fetch_add(1, Relaxed);
         self.friends_err = None;
-        self.friends_rx = spawn_friends(ctx.clone(), self.st.api_key.clone(), self.friends_gen.clone());
+        self.friends_rx = spawn_friends(ctx.clone(), self.api_key.clone(), self.friends_gen.clone());
     }
 
     fn rescan(&mut self, ctx: &egui::Context) {
@@ -1417,6 +1578,15 @@ impl App {
         let g = &self.games[i];
         let (id, srcs) = (g.id.clone(), Self::cover_srcs(g));
         self.image(now, id, Kind::Cover, || (srcs, vec![]))
+    }
+
+    fn alpha(&mut self, ctx: &egui::Context, key: &str) -> f32 {
+        let Some(&t0) = self.shown.get(key) else { return 1.0 };
+        let a = since(ctx, t0, 0.2);
+        if a >= 1.0 {
+            self.shown.remove(key);
+        }
+        a
     }
 
     fn forget(&mut self, key: &str) {
@@ -1535,38 +1705,48 @@ impl App {
             return None;
         }
         let tex = self.cover(now_t, i);
+        let tex_a = self.alpha(ui.ctx(), &self.games[i].id.clone());
         let g = &self.games[i];
-        let cover = egui::Rect::from_min_size(rect.min, Vec2::new(w, cover_h));
+        let base = egui::Rect::from_min_size(rect.min, Vec2::new(w, cover_h));
         let fav = self.st.favs.contains(&g.id);
-        let star_rect = egui::Rect::from_center_size(cover.right_top() + Vec2::new(-18.0, 18.0), Vec2::splat(26.0));
+        let star_rect = egui::Rect::from_center_size(base.right_top() + Vec2::new(-18.0, 18.0), Vec2::splat(26.0));
         let star = ui.interact(star_rect, egui::Id::unique(("star", &g.id)), Sense::click());
         let over = resp.hovered() || star.hovered();
+        let hover = fade(ui.ctx(), resp.id.with("survol"), over, 0.15);
+        let star_h = fade(ui.ctx(), star.id.with("survol"), star.hovered(), 0.12);
+        let lift = if moves() { 4.0 * hover } else { 0.0 };
+        let cover = base.translate(Vec2::new(0.0, -lift));
+        let star_c = star_rect.center() - Vec2::new(0.0, lift);
         let p = ui.painter();
         let r = 12.0;
-        match &tex {
-            Some(t) => egui::Image::new(t).corner_radius(r).paint_at(ui, cover),
-            None => {
-                p.rect_filled(cover, r, placeholder(&g.name));
-                let initial = g.name.chars().next().unwrap_or('?').to_uppercase().to_string();
-                p.text(cover.center(), egui::Align2::CENTER_CENTER, initial, FontId::proportional(w * 0.4), Color32::from_white_alpha(50));
-            }
+        if lift > 0.0 {
+            p.add(egui::epaint::Shadow { offset: [0, 10], blur: 22, spread: 0, color: Color32::from_black_alpha((120.0 * hover) as u8) }.as_shape(cover, r));
+        }
+        if tex.is_none() || tex_a < 1.0 {
+            p.rect_filled(cover, r, placeholder(&g.name));
+            let initial = g.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+            p.text(cover.center(), egui::Align2::CENTER_CENTER, initial, FontId::proportional(w * 0.4), Color32::from_white_alpha(50));
+        }
+        if let Some(t) = &tex {
+            egui::Image::new(t).corner_radius(r).tint(Color32::WHITE.gamma_multiply(tex_a)).paint_at(ui, cover);
         }
         if !g.installed {
-            p.rect_filled(cover, r, Color32::from_black_alpha(if over { 90 } else { 130 }));
-            if over {
-                draw_download(p, cover.center(), accent);
+            p.rect_filled(cover, r, Color32::from_black_alpha((130.0 - 40.0 * hover) as u8));
+            if hover > 0.0 {
+                draw_download(p, cover.center(), accent, hover);
             }
         }
-        if fav || over {
-            p.circle_filled(star_rect.center(), 13.0, Color32::from_black_alpha(if star.hovered() { 220 } else { 160 }));
-            draw_star(p, star_rect.center(), 8.0, fav, if fav { accent } else { Color32::from_white_alpha(if star.hovered() { 255 } else { 200 }) });
+        let star_a = if fav { 1.0 } else { hover };
+        if star_a > 0.0 {
+            p.circle_filled(star_c, 13.0, Color32::from_black_alpha(((160.0 + 60.0 * star_h) * star_a) as u8));
+            let col = if fav { accent } else { Color32::from_white_alpha((200.0 + 55.0 * star_h) as u8) };
+            draw_star(p, star_c, 8.0, fav, col.gamma_multiply(star_a));
         }
+        p.rect_stroke(cover, r, egui::Stroke::new(1.0, Color32::from_white_alpha(14)), egui::StrokeKind::Inside);
         if selected {
             p.rect_stroke(cover, r, egui::Stroke::new(3.0, Color32::WHITE), egui::StrokeKind::Outside);
-        } else if over {
-            p.rect_stroke(cover, r, egui::Stroke::new(2.0, accent), egui::StrokeKind::Outside);
-        } else {
-            p.rect_stroke(cover, r, egui::Stroke::new(1.0, Color32::from_white_alpha(14)), egui::StrokeKind::Inside);
+        } else if hover > 0.0 {
+            p.rect_stroke(cover, r, egui::Stroke::new(2.0, accent.gamma_multiply(hover)), egui::StrokeKind::Outside);
         }
         let name = one_line(p, &g.name, FontId::new(14.0, gras()), Color32::WHITE, w - 2.0);
         p.galley(egui::pos2(rect.min.x + 1.0, cover.max.y + 9.0), name, Color32::WHITE);
@@ -1590,6 +1770,11 @@ impl App {
             parts.push("Jamais lancé".into());
         }
         let sub = one_line(p, &parts.join(" · "), FontId::proportional(12.5), DOUX, w - 2.0);
+        let a11y = if g.installed { g.name.clone() } else { format!("{}, à installer", g.name) };
+        let a11y = if parts.is_empty() { a11y } else { format!("{a11y}, {}", parts.join(", ")) };
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &a11y));
+        let star_label = format!("{} : {}", g.name, if fav { "retirer des favoris" } else { "ajouter aux favoris" });
+        star.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &star_label));
         p.galley(egui::pos2(rect.min.x + 1.0, cover.max.y + 28.0), sub, DOUX);
 
         let mut tip = match (g.installed, g.update) {
@@ -1626,11 +1811,16 @@ impl App {
         if logo.is_none() && logo_wait {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(1600));
         }
+        let ctx = ui.ctx().clone();
+        let hero_a = self.alpha(&ctx, &format!("hero:{}", g.id));
+        let logo_a = self.alpha(&ctx, &logo_key);
         let p = ui.painter_at(rect);
         p.rect_filled(rect, 0.0, SURFACE);
-        match &hero {
-            Some(t) => egui::Image::new(t).uv(cover_uv(t.size_vec2(), rect)).paint_at(ui, rect),
-            None => gradient(&p, rect, SURFACE, placeholder(&g.name), true),
+        if hero.is_none() || hero_a < 1.0 {
+            gradient(&p, rect, SURFACE, placeholder(&g.name), true);
+        }
+        if let Some(t) = &hero {
+            egui::Image::new(t).uv(cover_uv(t.size_vec2(), rect)).tint(Color32::WHITE.gamma_multiply(hero_a)).paint_at(ui, rect);
         }
         let w = rect.width();
         let text_w = (w * 0.55).clamp(320.0, 600.0);
@@ -1665,7 +1855,7 @@ impl App {
                 let s = t.size_vec2();
                 let k = (max_logo.x / s.x).min(max_logo.y / s.y);
                 let r = egui::Rect::from_min_size(egui::pos2(x0, title_bottom - s.y * k), s * k);
-                egui::Image::new(t).paint_at(ui, r);
+                egui::Image::new(t).tint(Color32::WHITE.gamma_multiply(logo_a)).paint_at(ui, r);
                 r.min.y
             }
             (None, true) => title_bottom - max_logo.y,
@@ -1685,8 +1875,12 @@ impl App {
         let mut act = self.game_menu(&resp, i);
         let jouer_r = egui::Rect::from_min_size(egui::pos2(x0, btn_y), Vec2::new(150.0, btn_h));
         let jouer = ui.interact(jouer_r, egui::Id::unique("hero-jouer"), Sense::click());
-        p.rect_filled(jouer_r, btn_h / 2.0, if jouer.hovered() { Color32::from_gray(225) } else { Color32::WHITE });
-        let tg = p.layout_no_wrap(if g.installed { "Jouer" } else { "Installer" }.into(), FontId::new(17.0, gras()), FOND);
+        let verbe = if g.installed { "Jouer" } else { "Installer" };
+        jouer.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{verbe} : {}", g.name)));
+        let (jh, jp) = (fade(&ctx, jouer.id.with("survol"), jouer.hovered(), 0.12), press(&ctx, &jouer));
+        let jouer_r = egui::Rect::from_center_size(jouer_r.center(), jouer_r.size() * jp);
+        p.rect_filled(jouer_r, jouer_r.height() / 2.0, mix(Color32::WHITE, Color32::from_gray(225), jh));
+        let tg = p.layout_no_wrap(verbe.into(), FontId::new(17.0 * jp, gras()), FOND);
         let tx = jouer_r.center().x - (tg.size().x + 20.0) / 2.0;
         draw_play(&p, egui::pos2(tx + 6.0, jouer_r.center().y), FOND);
         p.galley(egui::pos2(tx + 20.0, jouer_r.center().y - tg.size().y / 2.0), tg, FOND);
@@ -1694,9 +1888,12 @@ impl App {
         let fav = self.st.favs.contains(&g.id);
         let fav_r = egui::Rect::from_min_size(egui::pos2(jouer_r.max.x + 12.0, btn_y), Vec2::new(136.0, btn_h));
         let favb = ui.interact(fav_r, egui::Id::unique("hero-fav"), Sense::click());
-        p.rect_filled(fav_r, btn_h / 2.0, Color32::from_white_alpha(if favb.hovered() { 46 } else { 28 }));
-        p.rect_stroke(fav_r, btn_h / 2.0, egui::Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Inside);
-        let fg = p.layout_no_wrap("Favori".into(), FontId::new(16.0, gras()), Color32::WHITE);
+        favb.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, fav, format!("Favori : {}", g.name)));
+        let (fh, fp) = (fade(&ctx, favb.id.with("survol"), favb.hovered(), 0.12), press(&ctx, &favb));
+        let fav_r = egui::Rect::from_center_size(fav_r.center(), fav_r.size() * fp);
+        p.rect_filled(fav_r, fav_r.height() / 2.0, Color32::from_white_alpha((28.0 + 18.0 * fh) as u8));
+        p.rect_stroke(fav_r, fav_r.height() / 2.0, egui::Stroke::new(1.0, Color32::from_white_alpha(40)), egui::StrokeKind::Inside);
+        let fg = p.layout_no_wrap("Favori".into(), FontId::new(16.0 * fp, gras()), Color32::WHITE);
         let fx = fav_r.center().x - (fg.size().x + 24.0) / 2.0;
         draw_star(&p, egui::pos2(fx + 8.0, fav_r.center().y), 8.0, fav, if fav { accent } else { Color32::WHITE });
         p.galley(egui::pos2(fx + 24.0, fav_r.center().y - fg.size().y / 2.0), fg, Color32::WHITE);
@@ -1726,13 +1923,17 @@ impl App {
         let more_g = (more > 0).then(|| ui.painter().layout_no_wrap(format!("+{more}"), FontId::new(13.0, gras()), Color32::WHITE));
         let w = size + step * (shown.len() - 1) as f32 + more_g.as_ref().map_or(0.0, |g| g.size().x + 26.0);
         let (r, resp) = ui.allocate_exact_size(Vec2::new(w + 12.0, 42.0), Sense::click());
-        ui.painter().rect_filled(r, 21.0, if resp.hovered() || self.friends_open { Color32::from_rgb(0x2a, 0x2d, 0x33) } else { bg });
+        let n = self.friends.len();
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, self.friends_open, format!("Amis Steam, {n}")));
+        let h = fade(ui.ctx(), resp.id.with("survol"), resp.hovered() || self.friends_open, 0.12);
+        ui.painter().rect_filled(r, 21.0, mix(bg, Color32::from_rgb(0x2a, 0x2d, 0x33), h));
         let mut x = r.min.x + 6.0;
         for f in &shown {
             let c = egui::Rect::from_min_size(egui::pos2(x, r.center().y - size / 2.0), Vec2::splat(size));
             let tex = self.friend_avatar(now_t, f);
+            let a = self.avatar_alpha(ui.ctx(), f);
             ui.painter().circle_filled(c.center(), size / 2.0 + 2.0, Color32::from_rgb(0x1f, 0x21, 0x26));
-            round_image(ui, tex.as_ref(), c, &f.name);
+            round_image(ui, tex.as_ref(), c, &f.name, a);
             if f.online() {
                 let d = c.right_bottom() - Vec2::splat(4.0);
                 ui.painter().circle_filled(d, 5.0, FOND);
@@ -1756,12 +1957,22 @@ impl App {
         Some(r)
     }
 
-    fn friends_panel(&mut self, ctx: &egui::Context, anchor: egui::Rect, now_t: f64) -> Option<egui::Rect> {
+    fn avatar_alpha(&mut self, ctx: &egui::Context, f: &Friend) -> f32 {
+        match f.avatar_hash() {
+            Some(h) => self.alpha(ctx, &format!("ava:{h}")),
+            None => 1.0,
+        }
+    }
+
+    fn friends_panel(&mut self, ctx: &egui::Context, anchor: egui::Rect, now_t: f64, t: f32) -> Option<egui::Rect> {
         let width = 300.0;
-        let pos = egui::pos2((anchor.max.x - width).max(70.0), anchor.max.y + 8.0);
+        let drop = if moves() { (1.0 - t) * -8.0 } else { 0.0 };
+        let pos = egui::pos2((anchor.max.x - width).max(70.0), anchor.max.y + 8.0 + drop);
         let friends = self.friends.clone();
         let mut go_settings = false;
-        let r = egui::Area::new(egui::Id::unique("panneau-amis")).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
+        let mut chat = None;
+        let r = egui::Area::new(egui::Id::unique("panneau-amis")).order(egui::Order::Foreground).fixed_pos(pos).interactable(self.friends_open).show(ctx, |ui| {
+            ui.multiply_opacity(t);
             egui::Frame::new().fill(SURFACE).corner_radius(16.0).stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(22))).inner_margin(16.0).show(ui, |ui| {
                 ui.set_width(width - 32.0);
                 ui.horizontal(|ui| {
@@ -1776,13 +1987,20 @@ impl App {
                 let max_h = (ctx.content_rect().height() - pos.y - 150.0).clamp(120.0, 440.0);
                 egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                     for f in &friends {
-                        let (row, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::hover());
-                        if resp.hovered() {
-                            ui.painter().rect_filled(row, 10.0, Color32::from_white_alpha(8));
+                        let (row, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::click());
+                        let label = format!("Écrire à {} dans Steam", f.name);
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &label));
+                        let h = fade(ui.ctx(), resp.id.with("survol"), resp.hovered(), 0.1);
+                        if h > 0.0 {
+                            ui.painter().rect_filled(row, 10.0, Color32::from_white_alpha((14.0 * h) as u8));
+                        }
+                        if resp.on_hover_text(&label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            chat = Some(f.id);
                         }
                         let a = egui::Rect::from_min_size(row.min + Vec2::new(4.0, 5.0), Vec2::splat(36.0));
                         let tex = self.friend_avatar(now_t, f);
-                        round_image(ui, tex.as_ref(), a, &f.name);
+                        let aa = self.avatar_alpha(ui.ctx(), f);
+                        round_image(ui, tex.as_ref(), a, &f.name, aa);
                         let tx = a.max.x + 12.0;
                         let tw = row.max.x - tx - 4.0;
                         let p = ui.painter();
@@ -1812,12 +2030,16 @@ impl App {
                     (None, false) => RichText::new("Sans clé d'API, Steam ne dit pas qui est en ligne. Cette liste vient du cache de Steam sur ce PC : elle peut contenir des gens croisés en jeu.").color(DOUX),
                 };
                 ui.label(note.size(12.5));
-                let lien = if self.st.api_key.is_empty() { "Ajouter une clé dans les réglages" } else { "Ouvrir les réglages" };
+                let lien = if self.api_key.is_empty() { "Ajouter une clé dans les réglages" } else { "Ouvrir les réglages" };
                 if !self.friends_live && ui.link(RichText::new(lien).size(12.5)).clicked() {
                     go_settings = true;
                 }
             });
         });
+        if let Some(id) = chat {
+            open_url(&format!("steam://friends/message/{id}"));
+            self.friends_open = false;
+        }
         if go_settings {
             self.st.page = PAGE_REGLAGES;
             self.friends_open = false;
@@ -2003,6 +2225,16 @@ impl App {
             ui.label("Taille des pochettes :");
             *dirty |= ui.add(egui::Slider::new(&mut self.st.card_w, 120.0..=260.0).show_value(false)).changed();
         });
+        ui.horizontal(|ui| {
+            ui.label("Animations :");
+            for (i, l) in ["Douces", "Réduites", "Aucune"].into_iter().enumerate() {
+                if ui.radio_value(&mut self.st.motion, i, l).changed() {
+                    MOUVEMENT.store(i as u8, Relaxed);
+                    *dirty = true;
+                }
+            }
+        });
+        ui.label(RichText::new("Douces : glissements et fondus courts (moins d'un tiers de seconde). Réduites : fondus seulement, rien ne bouge. Aucune : tout change d'un coup. Ce qui se fait au clavier n'est jamais animé.").size(12.5).color(gray));
 
         title(ui, "Jeux");
         ui.horizontal(|ui| {
@@ -2043,14 +2275,17 @@ impl App {
             if ui.button("Enregistrer").clicked() {
                 apply = true;
             }
-            if !self.st.api_key.is_empty() && ui.button("Effacer la clé").clicked() {
+            if !self.api_key.is_empty() && ui.button("Effacer la clé").clicked() {
                 self.key_edit.clear();
                 apply = true;
             }
         });
-        if apply && self.key_edit.trim() != self.st.api_key {
-            self.st.api_key = self.key_edit.trim().to_string();
-            self.key_edit = self.st.api_key.clone();
+        if apply && self.key_edit.trim() != self.api_key {
+            let k = self.key_edit.trim().to_string();
+            self.key_stored = plat::key_save(&k);
+            self.st.api_key = if self.key_stored { String::new() } else { k.clone() };
+            self.api_key = k;
+            self.key_edit = self.api_key.clone();
             *dirty = true;
             let ctx = ui.ctx().clone();
             self.restart_friends(&ctx);
@@ -2058,8 +2293,15 @@ impl App {
         if ui.link(RichText::new("Créer une clé sur steamcommunity.com/dev/apikey").size(13.0)).clicked() {
             open_url("https://steamcommunity.com/dev/apikey");
         }
-        ui.label(RichText::new("La clé est gardée en clair dans state.json, sur ce PC seulement, et n'est envoyée qu'à api.steampowered.com, une fois par minute.").size(12.5).color(gray));
-        let status = match (&self.friends_err, self.friends_live, self.st.api_key.is_empty()) {
+        let ou = if self.api_key.is_empty() {
+            format!("Une clé enregistrée ici est gardée dans {}, pas dans un fichier.", plat::TROUSSEAU)
+        } else if self.key_stored {
+            format!("La clé est gardée dans {}, pas dans un fichier.", plat::TROUSSEAU)
+        } else {
+            format!("{} n'est pas disponible : la clé est gardée en clair dans state.json, sur ce PC seulement.", cap(plat::TROUSSEAU))
+        };
+        ui.label(RichText::new(format!("{ou} Elle n'est envoyée qu'à api.steampowered.com, une fois par minute.")).size(12.5).color(gray));
+        let status = match (&self.friends_err, self.friends_live, self.api_key.is_empty()) {
             (Some(e), _, _) => (false, e.clone()),
             (None, true, _) => (true, format!("{} amis, statut à jour", self.friends.len())),
             (None, false, true) => (true, format!("{} amis lus dans Steam, sans statut", self.friends.len())),
@@ -2083,10 +2325,17 @@ impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
         let (time, focused) = ctx.input(|i| (i.time, i.focused));
+        if ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Key { pressed: true, .. }))) {
+            self.kbd_at = time;
+        }
+        CLAVIER.store(time - self.kbd_at < 0.15, Relaxed);
         while let Ok((key, ci)) = self.rx.try_recv() {
             self.requested.remove(&key);
             match ci {
-                Some(ci) => drop(self.tex.insert(key.clone(), ctx.load_texture(key, ci, egui::TextureOptions::LINEAR))),
+                Some(ci) => {
+                    self.shown.insert(key.clone(), time);
+                    self.tex.insert(key.clone(), ctx.load_texture(key, ci, egui::TextureOptions::LINEAR));
+                }
                 None => drop(self.missing.insert(key)),
             }
         }
@@ -2160,31 +2409,51 @@ impl eframe::App for App {
             .frame(egui::Frame::new().fill(BARRE).inner_margin(egui::Margin::symmetric(10, 14)))
             .show(root, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(0.0, 8.0);
+                let ind_shape = ui.painter().add(egui::Shape::Noop);
+                let mut icons: Vec<(egui::Rect, Dessin, f32)> = vec![];
+                let mut pages: Vec<(usize, egui::Rect)> = vec![];
                 ui.vertical_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
                     ui.painter().rect_filled(r, 11.0, accent);
                     ui.painter().text(r.center() + Vec2::new(1.0, 1.0), egui::Align2::CENTER_CENTER, "L", FontId::new(23.0, titre()), Color32::WHITE);
                     ui.add_space(14.0);
-                    for (page, tip, draw) in [(PAGE_JEUX, "Jeux", draw_grid as fn(&egui::Painter, egui::Pos2, Color32)), (PAGE_PROFIL, "Profil", draw_person)] {
-                        if nav_button(ui, self.st.page == page, tip, draw).clicked() {
+                    for (page, tip, draw) in [(PAGE_JEUX, "Jeux", draw_grid as Dessin), (PAGE_PROFIL, "Profil", draw_person)] {
+                        let (resp, h) = nav_button(ui, Some(self.st.page == page), tip);
+                        icons.push((resp.rect, draw, h));
+                        pages.push((page, resp.rect));
+                        if resp.clicked() {
                             self.st.page = page;
                             self.sel = None;
                             dirty = true;
                         }
                     }
                     let scanning = self.scan_rx.is_some();
-                    if nav_button(ui, false, if scanning { "Recherche des jeux…" } else { "Rescanner les bibliothèques (F5)" }, draw_refresh).clicked() {
+                    let (resp, h) = nav_button(ui, None, if scanning { "Recherche des jeux…" } else { "Rescanner les bibliothèques (F5)" });
+                    icons.push((resp.rect, draw_refresh, h));
+                    if resp.clicked() {
                         rescan = true;
                         manual = true;
                     }
                 });
                 ui.with_layout(Layout::bottom_up(Align::Center), |ui| {
-                    if nav_button(ui, self.st.page == PAGE_REGLAGES, "Réglages", draw_gear).clicked() {
+                    let (resp, h) = nav_button(ui, Some(self.st.page == PAGE_REGLAGES), "Réglages");
+                    icons.push((resp.rect, draw_gear, h));
+                    pages.push((PAGE_REGLAGES, resp.rect));
+                    if resp.clicked() {
                         self.st.page = PAGE_REGLAGES;
                         self.sel = None;
                         dirty = true;
                     }
                 });
+                let page = self.st.page;
+                let ind = pages.iter().find(|p| p.0 == page).map(|p| indicator(ui.ctx(), egui::Id::unique("nav"), page, p.1, 0.22));
+                if let Some(r) = ind {
+                    ui.painter().set(ind_shape, egui::Shape::rect_filled(r, 12.0, Color32::WHITE));
+                }
+                for (r, draw, h) in icons {
+                    let cov = ind.map_or(0.0, |i| overlap(i, r));
+                    draw(ui.painter(), r.center(), mix(mix(DOUX, Color32::WHITE, h), FOND, cov));
+                }
             });
 
         let typed: String = ctx.input(|i| i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(t.as_str()) } else { None }).collect());
@@ -2219,6 +2488,10 @@ impl eframe::App for App {
         }
         let view = (self.st.page, self.st.tab, self.query.clone(), self.filter as u8, self.st.sort);
         let to_top = self.view.as_ref().is_some_and(|v| *v != view);
+        if let Some(v) = self.view.as_ref().filter(|v| **v != view && v.2 == view.2 && !CLAVIER.load(Relaxed)) {
+            self.fade_t0 = time;
+            self.fade_all = v.0 != view.0;
+        }
         self.view = Some(view);
         let page = self.st.page;
         let tab = self.st.tab;
@@ -2263,6 +2536,16 @@ impl eframe::App for App {
         } else {
             None
         };
+        let hero_id = vedette.map(|i| self.games[i].id.clone());
+        if hero_id != self.hero_id {
+            if hero_id.is_some() && !CLAVIER.load(Relaxed) {
+                self.hero_t0 = time;
+            }
+            self.hero_id = hero_id;
+        }
+        let content_a = since(ctx, self.fade_t0, 0.18);
+        let hero_a = since(ctx, self.hero_t0, 0.2);
+        let head_a = if self.fade_all { content_a } else { 1.0 };
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(FOND)).show(root, |ui| {
             let full = ui.max_rect();
@@ -2279,9 +2562,12 @@ impl eframe::App for App {
                 if page == PAGE_JEUX {
                     match vedette {
                         Some(i) => {
-                            if let Some(a) = self.hero(ui, i, hero_h, accent, time) {
-                                act = Some((i, a));
-                            }
+                            ui.scope(|ui| {
+                                ui.multiply_opacity(hero_a);
+                                if let Some(a) = self.hero(ui, i, hero_h, accent, time) {
+                                    act = Some((i, a));
+                                }
+                            });
                         }
                         None => ui.add_space(BARRE_H + 4.0),
                     }
@@ -2289,6 +2575,7 @@ impl eframe::App for App {
                     ui.add_space(BARRE_H + 4.0);
                 }
                 egui::Frame::new().inner_margin(egui::Margin { left: MARGE as i8, right: MARGE as i8, top: 4, bottom: 24 }).show(ui, |ui| {
+                    ui.multiply_opacity(head_a);
                     if page == PAGE_PROFIL {
                         self.profile(ui, accent, time);
                         return;
@@ -2370,12 +2657,13 @@ impl eframe::App for App {
                                     ui.label(RichText::new(list.len().to_string()).size(16.0).color(DOUX));
                                 }
                                 ui.add_space(14.0);
-                                for (i, label) in [(2usize, "Temps de jeu"), (1, "Récents"), (0, "A–Z")] {
-                                    if pill(ui, label, None, self.st.sort == i, SURFACE).clicked() {
-                                        self.st.sort = i;
-                                        self.sel = None;
-                                        dirty = true;
-                                    }
+                                let sorts = [(2usize, "Temps de jeu"), (1, "Récents"), (0, "A–Z")];
+                                let items: Vec<(&str, Option<usize>)> = sorts.iter().map(|s| (s.1, None)).collect();
+                                let on = sorts.iter().position(|s| s.0 == self.st.sort);
+                                if let Some(k) = pill_row(ui, egui::Id::unique("tri"), &items, on, SURFACE, egui::Role::RadioButton) {
+                                    self.st.sort = sorts[k].0;
+                                    self.sel = None;
+                                    dirty = true;
                                 }
                                 let (d, _) = ui.allocate_exact_size(Vec2::new(18.0, 34.0), Sense::hover());
                                 ui.painter().vline(d.center().x, d.center().y - 10.0..=d.center().y + 10.0, egui::Stroke::new(1.0, Color32::from_white_alpha(40)));
@@ -2385,20 +2673,24 @@ impl eframe::App for App {
                                 } else if !self.st.hidden.is_empty() {
                                     filters.push(("Masqués", Filter::Hidden));
                                 }
-                                for (label, f) in filters {
-                                    if pill(ui, label, None, self.filter == f, Color32::TRANSPARENT).clicked() {
-                                        self.filter = f;
-                                        self.sel = None;
-                                    }
+                                let items: Vec<(&str, Option<usize>)> = filters.iter().map(|f| (f.0, None)).collect();
+                                let on = filters.iter().position(|f| f.1 == self.filter);
+                                if let Some(k) = pill_row(ui, egui::Id::unique("filtre"), &items, on, Color32::TRANSPARENT, egui::Role::RadioButton) {
+                                    self.filter = filters[k].1;
+                                    self.sel = None;
                                 }
                             });
                             ui.add_space(4.0);
                         } else {
                             ui.add_space(12.0);
-                            section_title(ui, title, Some(list.len()));
+                            ui.scope(|ui| {
+                                ui.multiply_opacity((content_a / head_a.max(0.01)).min(1.0));
+                                section_title(ui, title, Some(list.len()));
+                            });
                         }
                         for row in list.chunks(c) {
                             ui.horizontal(|ui| {
+                                ui.multiply_opacity((content_a / head_a.max(0.01)).min(1.0));
                                 ui.spacing_mut().item_spacing.x = gap;
                                 for &i in row {
                                     let selected = self.sel == Some(k);
@@ -2428,12 +2720,12 @@ impl eframe::App for App {
                 let shape = bar_ui.painter().add(egui::Shape::Noop);
                 bar_ui.add_space(4.0);
                 bar_ui.spacing_mut().item_spacing.x = 2.0;
-                for (i, name) in tabs {
-                    if pill(&mut bar_ui, name, Some(counts[i]), tab == i, Color32::TRANSPARENT).clicked() {
-                        self.st.tab = i;
-                        self.sel = None;
-                        dirty = true;
-                    }
+                let items: Vec<(&str, Option<usize>)> = tabs.iter().map(|t| (t.1, Some(counts[t.0]))).collect();
+                let on = tabs.iter().position(|t| t.0 == tab);
+                if let Some(k) = pill_row(&mut bar_ui, egui::Id::unique("onglets"), &items, on, Color32::TRANSPARENT, egui::Role::Tab) {
+                    self.st.tab = tabs[k].0;
+                    self.sel = None;
+                    dirty = true;
                 }
                 bar_ui.add_space(4.0);
                 let end = bar_ui.cursor().min.x;
@@ -2472,30 +2764,39 @@ impl eframe::App for App {
                 }
             });
 
-            if self.friends_open {
-                match row_rect {
-                    Some(anchor) => {
-                        let panel = self.friends_panel(ctx, anchor, time);
-                        let click = ctx.input(|i| if i.pointer.any_click() { i.pointer.interact_pos() } else { None });
-                        if let (Some(pos), Some(panel)) = (click, panel) {
-                            if !panel.contains(pos) && !anchor.contains(pos) {
-                                self.friends_open = false;
-                            }
-                        }
+            if row_rect.is_none() {
+                self.friends_open = false;
+            }
+            let open_t = fade(ctx, egui::Id::unique("amis-ouvert"), self.friends_open, 0.16);
+            if let (Some(anchor), true) = (row_rect, open_t > 0.0) {
+                let was_open = self.friends_open;
+                let panel = self.friends_panel(ctx, anchor, time, open_t);
+                let click = ctx.input(|i| if i.pointer.any_click() { i.pointer.interact_pos() } else { None });
+                if let (Some(pos), Some(panel), true) = (click, panel, was_open) {
+                    if !panel.contains(pos) && !anchor.contains(pos) {
+                        self.friends_open = false;
                     }
-                    None => self.friends_open = false,
                 }
             }
 
             if let Some((text, until)) = &self.toast {
                 if time < *until {
-                    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("toast")));
+                    let t_in = since(ctx, until - 3.0, 0.18);
+                    let left = (until - time) as f32;
+                    let t_out = if MOUVEMENT.load(Relaxed) == 2 { 1.0 } else { egui::emath::easing::cubic_out((left / 0.2).clamp(0.0, 1.0)) };
+                    let mut p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("toast")));
+                    p.multiply_opacity(t_in.min(t_out));
+                    let rise = if moves() { (1.0 - t_in) * 14.0 } else { 0.0 };
                     let galley = p.layout_no_wrap(text.clone(), FontId::proportional(14.0), Color32::WHITE);
-                    let r = egui::Rect::from_center_size(egui::pos2(full.center().x, full.max.y - 36.0), galley.size() + Vec2::new(32.0, 18.0));
+                    let r = egui::Rect::from_center_size(egui::pos2(full.center().x, full.max.y - 36.0 + rise), galley.size() + Vec2::new(32.0, 18.0));
                     p.rect_filled(r, r.height() / 2.0, SURFACE);
                     p.rect_stroke(r, r.height() / 2.0, egui::Stroke::new(1.0, accent), egui::StrokeKind::Inside);
                     p.galley(r.min + Vec2::new(16.0, 9.0), galley, Color32::WHITE);
-                    ctx.request_repaint_after(std::time::Duration::from_millis(300));
+                    if left < 0.2 {
+                        ctx.request_repaint();
+                    } else {
+                        ctx.request_repaint_after(std::time::Duration::from_secs_f32(left - 0.2));
+                    }
                 } else {
                     self.toast = None;
                 }
@@ -2614,6 +2915,19 @@ mod tests {
         #[cfg(not(windows))]
         assert_eq!(backslashes(Path::new("/home/moi/.steam")), PathBuf::from("/home/moi/.steam"));
         assert_eq!(plat::path_key(Path::new("/a/b/")), plat::path_key(Path::new("/a/b")), "un même dossier écrit avec ou sans « / » final");
+    }
+
+    #[test]
+    fn epic_images() {
+        let j = br#"[{"id":"abc","title":"Jeu","namespace":"ns","categories":[{"path":"games"}],"releaseInfo":[{"appId":"App1"}],
+            "keyImages":[{"type":"DieselGameBoxTall","url":"https://e/tall.jpg"},{"type":"DieselGameBox","url":"https://e/box.jpg"},{"type":"DieselGameBoxLogo","url":"https://e/logo.png"}]}]"#;
+        let cat = parse_catalog(j);
+        let c = &cat["abc"];
+        assert_eq!(c.image.as_deref(), Some("https://e/tall.jpg"));
+        assert_eq!(c.wide.as_deref(), Some("https://e/box.jpg"));
+        let (hero, logo) = epic_art(c, "App1");
+        assert!(matches!(&hero[..], [Src::Url(u, f)] if u == "https://e/box.jpg" && f == "epic_App1_hero.jpg"));
+        assert!(matches!(&logo[..], [Src::Url(u, f)] if u == "https://e/logo.png" && f == "epic_App1_logo.png"));
     }
 
     #[test]

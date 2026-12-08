@@ -23,8 +23,9 @@ Ce qu'elle lit et ce qu'elle envoie
     avatars des amis, depuis les serveurs d'images de Steam et d'Epic), gardées ensuite
     dans %LOCALAPPDATA%\Lanceur\covers. Si tu ajoutes une clé d'API Steam : une demande
     par minute à api.steampowered.com pour le statut des amis.
-  - Tes réglages (favoris, jeux masqués, taille de fenêtre, clé d'API) sont dans
-    %APPDATA%\Lanceur\state.json.
+  - Tes réglages (favoris, jeux masqués, taille de fenêtre) sont dans
+    %APPDATA%\Lanceur\state.json. La clé d'API, si tu en mets une, est gardée dans le
+    Gestionnaire d'identification de Windows (« Lanceur/steam-api-key »), pas dans ce fichier.
   - Pour tout enlever : supprime Lanceur.exe et ces deux dossiers « Lanceur ».
 
 Les onglets
@@ -33,6 +34,7 @@ Les onglets
   - Amis : les ronds en haut à droite. Clique dessus pour la liste. Sans clé, Steam ne
     dit pas qui est en ligne, et la liste peut contenir des gens croisés en jeu. Une clé
     d'API Steam (facultative, Réglages > Amis Steam) donne la vraie liste et le statut.
+    Clique sur un ami pour lui écrire dans Steam.
   - Epic : la liste « à installer » vient du cache du lanceur Epic, elle peut contenir
     des jeux que tu n'as pas. Epic ne garde pas le temps de jeu sur le PC.
   - Autres : Roblox et Minecraft sont trouvés tout seuls. Réglages > « Ajouter un jeu... »
@@ -42,6 +44,8 @@ Astuces
   - Clic droit sur un jeu : dossier, page du magasin, pochette perso, masquer, désinstaller.
   - Tape directement pour chercher. Flèches + Entrée pour lancer. Échap efface. F5 rescanne.
   - Réglages > « Au lancement d'un jeu » : rester ouvert, se réduire ou se fermer.
+  - Réglages > Animations : Douces (par défaut), Réduites (fondus seulement) ou Aucune.
+    Le réglage « effets d'animation » de Windows n'est pas lu : choisis ici.
 
 Ça ne marche pas ?
   Ouvre les Réglages (roue en bas à gauche), section Diagnostic : elle dit ce que l'appli a trouvé (Steam,

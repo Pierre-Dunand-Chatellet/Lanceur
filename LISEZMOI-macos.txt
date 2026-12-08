@@ -27,8 +27,9 @@ Ce qu'il lit et ce qu'il envoie
     avatars des amis, serveurs d'images de Steam) ; avec une clé d'API Steam facultative,
     une demande par minute à api.steampowered.com pour le statut des amis. Images
     gardées ensuite dans ~/Library/Caches/Lanceur/covers.
-  - Tes réglages (favoris, jeux masqués, taille de fenêtre, clé d'API) sont dans
-    ~/Library/Application Support/Lanceur/state.json.
+  - Tes réglages (favoris, jeux masqués, taille de fenêtre) sont dans
+    ~/Library/Application Support/Lanceur/state.json. La clé d'API, si tu en mets une, est gardée dans
+    le trousseau de macOS, pas dans ce fichier.
   - Pour tout enlever : supprime Lanceur.app et ces deux dossiers « Lanceur ».
 
 Ce qui marche, et ce qui est incertain sur Mac

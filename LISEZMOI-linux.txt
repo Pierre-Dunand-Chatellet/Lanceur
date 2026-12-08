@@ -29,8 +29,9 @@ Ce qu'il lit et ce qu'il envoie
     avatars des amis, serveurs d'images de Steam) ; avec une clé d'API Steam facultative,
     une demande par minute à api.steampowered.com pour le statut des amis. Images
     gardées ensuite dans ~/.cache/Lanceur/covers.
-  - Tes réglages (favoris, jeux masqués, taille de fenêtre, clé d'API) sont dans
-    ~/.config/Lanceur/state.json.
+  - Tes réglages (favoris, jeux masqués, taille de fenêtre) sont dans
+    ~/.config/Lanceur/state.json. La clé d'API, si tu en mets une, est gardée dans
+    le trousseau du bureau (secret-tool), s'il est installé, sinon dans ce fichier.
   - Pour tout enlever : supprime le programme et ces deux dossiers « Lanceur »
     (et, si tu as utilisé installer.sh, ~/.local/bin/lanceur, l'entrée lanceur.desktop
     et l'icône lanceur.png).

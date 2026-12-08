@@ -280,3 +280,199 @@ pub fn autres_jeux() -> Vec<(&'static str, &'static str, String)> {
         vec![]
     }
 }
+
+pub const TROUSSEAU: &str = if cfg!(windows) {
+    "le Gestionnaire d'identification de Windows"
+} else if cfg!(target_os = "macos") {
+    "le trousseau de macOS"
+} else {
+    "le trousseau du bureau (secret-tool)"
+};
+
+const CLE: &str = "steam-api-key";
+
+pub fn key_load() -> Option<String> {
+    cred::load(CLE).map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
+}
+
+pub fn key_save(key: &str) -> bool {
+    cred::save(CLE, key)
+}
+
+#[cfg(windows)]
+mod cred {
+    use std::ffi::c_void;
+    use std::ptr::null_mut;
+
+    #[repr(C)]
+    struct Credential {
+        flags: u32,
+        kind: u32,
+        target: *mut u16,
+        comment: *mut u16,
+        written: [u32; 2],
+        blob_size: u32,
+        blob: *mut u8,
+        persist: u32,
+        attr_count: u32,
+        attrs: *mut c_void,
+        alias: *mut u16,
+        user: *mut u16,
+    }
+
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn CredWriteW(c: *const Credential, flags: u32) -> i32;
+        fn CredReadW(target: *const u16, kind: u32, flags: u32, out: *mut *mut Credential) -> i32;
+        fn CredDeleteW(target: *const u16, kind: u32, flags: u32) -> i32;
+        fn CredFree(p: *mut c_void);
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLastError() -> u32;
+    }
+
+    const GENERIQUE: u32 = 1;
+    const PAR_UTILISATEUR: u32 = 2;
+    const INTROUVABLE: u32 = 1168;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(Some(0)).collect()
+    }
+
+    fn cible(name: &str) -> Vec<u16> {
+        wide(&format!("Lanceur/{name}"))
+    }
+
+    pub fn load(name: &str) -> Option<String> {
+        let t = cible(name);
+        let mut p: *mut Credential = null_mut();
+        unsafe {
+            if CredReadW(t.as_ptr(), GENERIQUE, 0, &mut p) == 0 || p.is_null() {
+                return None;
+            }
+            let c = &*p;
+            let bytes = if c.blob.is_null() { vec![] } else { std::slice::from_raw_parts(c.blob, c.blob_size as usize).to_vec() };
+            CredFree(p as *mut c_void);
+            String::from_utf8(bytes).ok()
+        }
+    }
+
+    pub fn save(name: &str, key: &str) -> bool {
+        let mut t = cible(name);
+        if key.is_empty() {
+            return unsafe { CredDeleteW(t.as_ptr(), GENERIQUE, 0) != 0 || GetLastError() == INTROUVABLE };
+        }
+        let mut user = wide("Lanceur");
+        let mut blob = key.as_bytes().to_vec();
+        let c = Credential {
+            flags: 0,
+            kind: GENERIQUE,
+            target: t.as_mut_ptr(),
+            comment: null_mut(),
+            written: [0, 0],
+            blob_size: blob.len() as u32,
+            blob: blob.as_mut_ptr(),
+            persist: PAR_UTILISATEUR,
+            attr_count: 0,
+            attrs: null_mut(),
+            alias: null_mut(),
+            user: user.as_mut_ptr(),
+        };
+        unsafe { CredWriteW(&c, 0) != 0 }
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod cred {
+    use std::ffi::c_void;
+    use std::ptr::{null, null_mut};
+
+    #[link(name = "Security", kind = "framework")]
+    extern "C" {
+        fn SecKeychainFindGenericPassword(kc: *const c_void, sl: u32, s: *const u8, al: u32, a: *const u8, pl: *mut u32, pd: *mut *mut c_void, item: *mut *mut c_void) -> i32;
+        fn SecKeychainAddGenericPassword(kc: *mut c_void, sl: u32, s: *const u8, al: u32, a: *const u8, pl: u32, pd: *const c_void, item: *mut *mut c_void) -> i32;
+        fn SecKeychainItemModifyAttributesAndData(item: *mut c_void, attrs: *const c_void, len: u32, data: *const c_void) -> i32;
+        fn SecKeychainItemDelete(item: *mut c_void) -> i32;
+        fn SecKeychainItemFreeContent(attrs: *mut c_void, data: *mut c_void) -> i32;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(cf: *const c_void);
+    }
+
+    const SERVICE: &str = "Lanceur";
+    const INTROUVABLE: i32 = -25300;
+
+    pub fn load(name: &str) -> Option<String> {
+        let (mut len, mut data) = (0u32, null_mut::<c_void>());
+        unsafe {
+            let st = SecKeychainFindGenericPassword(null(), SERVICE.len() as u32, SERVICE.as_ptr(), name.len() as u32, name.as_ptr(), &mut len, &mut data, null_mut());
+            if st != 0 || data.is_null() {
+                return None;
+            }
+            let v = std::slice::from_raw_parts(data as *const u8, len as usize).to_vec();
+            SecKeychainItemFreeContent(null_mut(), data);
+            String::from_utf8(v).ok()
+        }
+    }
+
+    pub fn save(name: &str, key: &str) -> bool {
+        let mut item = null_mut::<c_void>();
+        unsafe {
+            let st = SecKeychainFindGenericPassword(null(), SERVICE.len() as u32, SERVICE.as_ptr(), name.len() as u32, name.as_ptr(), null_mut(), null_mut(), &mut item);
+            if st == 0 && !item.is_null() {
+                let r = if key.is_empty() { SecKeychainItemDelete(item) } else { SecKeychainItemModifyAttributesAndData(item, null(), key.len() as u32, key.as_ptr() as *const c_void) };
+                CFRelease(item);
+                return r == 0;
+            }
+            if key.is_empty() {
+                return st == INTROUVABLE;
+            }
+            SecKeychainAddGenericPassword(null_mut(), SERVICE.len() as u32, SERVICE.as_ptr(), name.len() as u32, name.as_ptr(), key.len() as u32, key.as_ptr() as *const c_void, null_mut()) == 0
+        }
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod cred {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    const ATTRS: [&str; 2] = ["application", "lanceur"];
+
+    pub fn load(name: &str) -> Option<String> {
+        let out = Command::new("secret-tool").arg("lookup").args(ATTRS).args(["key", name]).stderr(Stdio::null()).output().ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        super::texte(&out.stdout)
+    }
+
+    pub fn save(name: &str, key: &str) -> bool {
+        if key.is_empty() {
+            return Command::new("secret-tool").arg("clear").args(ATTRS).args(["key", name]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+        }
+        let Ok(mut child) = Command::new("secret-tool").args(["store", "--label=Lanceur - Steam API key"]).args(ATTRS).args(["key", name]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+            return false;
+        };
+        let ok = child.stdin.take().is_some_and(|mut i| i.write_all(key.as_bytes()).is_ok());
+        child.wait().is_ok_and(|s| s.success()) && ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[cfg(windows)]
+    fn windows_credentials() {
+        let name = "essai-lanceur";
+        assert!(super::cred::save(name, "0123456789abcdef0123456789ABCDEF"));
+        assert_eq!(super::cred::load(name).as_deref(), Some("0123456789abcdef0123456789ABCDEF"));
+        assert!(super::cred::save(name, "fedcba9876543210fedcba9876543210"));
+        assert_eq!(super::cred::load(name).as_deref(), Some("fedcba9876543210fedcba9876543210"));
+        assert!(super::cred::save(name, ""));
+        assert_eq!(super::cred::load(name), None);
+        assert!(super::cred::save(name, ""));
+    }
+}

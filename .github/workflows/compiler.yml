@@ -2,7 +2,7 @@ name: Compiler et essayer
 
 on:
   push:
-    branches: [main, essai]
+    branches: [main, essai, refonte-affiche]
   workflow_dispatch:
 
 permissions:
