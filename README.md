@@ -39,6 +39,8 @@ Les LISEZMOI du zip et de l'archive expliquent le reste. Page de présentation :
 
   ![Les onglets, le survol des pochettes et le bandeau qui se replie avec le filtre « Installés » (bibliothèque de démonstration)](docs/animations.gif)
 
+  Vidéo complète filmée sous Windows 11 par la CI : [docs/windows-animations.mp4](docs/windows-animations.mp4) (52 s, rendu logiciel sans carte graphique, donc moins fluide que sur un vrai PC).
+
 - Lisible par les lecteurs d'écran (Narrateur, NVDA, VoiceOver, Orca) : chaque bouton, onglet et pochette a un nom.
 - Même programme, même code sur les trois systèmes : seul `src/plat.rs` change d'un système à l'autre.
 
