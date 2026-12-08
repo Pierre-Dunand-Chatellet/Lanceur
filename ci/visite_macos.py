@@ -28,7 +28,9 @@ if not f:
     sys.exit(1)
 time.sleep(3)
 X, Y, W, Hf = fenetre()
-haut_titre = max(0, Hf - H_INT)
+# Si l'écran est trop petit, macOS rétrécit la fenêtre : la barre de titre
+# standard (28 px) ne se déduit plus de la hauteur demandée.
+haut_titre = Hf - H_INT if 20 <= Hf - H_INT <= 40 else 28
 OX, OY, H = X, Y + haut_titre, Hf - haut_titre
 print(f"Fenetre {W}x{H} a ({OX},{OY}), barre de titre {haut_titre}")
 zone = f"{OX},{OY},{W},{H}"
