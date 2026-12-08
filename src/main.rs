@@ -133,11 +133,11 @@ struct State {
     custom: Vec<(String, String)>,
     #[serde(skip_serializing_if = "String::is_empty")]
     api_key: String,
-    motion: usize,
+    motion: Option<usize>,
 }
 impl Default for State {
     fn default() -> Self {
-        State { favs: HashSet::new(), last: HashMap::new(), accent: 0, card_w: 170.0, page: 0, tab: 0, sort: 2, hidden: HashSet::new(), on_launch: 0, win: None, maximized: false, custom: vec![], api_key: String::new(), motion: 0 }
+        State { favs: HashSet::new(), last: HashMap::new(), accent: 0, card_w: 170.0, page: 0, tab: 0, sort: 2, hidden: HashSet::new(), on_launch: 0, win: None, maximized: false, custom: vec![], api_key: String::new(), motion: None }
     }
 }
 fn state_path() -> PathBuf {
@@ -1126,6 +1126,7 @@ struct App {
     spin_stop: Option<(f32, f64)>,
     bandeau: Option<String>,
     tried: HashSet<String>,
+    sys_motion: u8,
 }
 
 fn gras() -> egui::FontFamily {
@@ -1460,8 +1461,9 @@ impl App {
         st.tab = st.tab.min(3);
         st.sort = st.sort.min(2);
         st.on_launch = st.on_launch.min(2);
-        st.motion = st.motion.min(2);
-        MOUVEMENT.store(st.motion as u8, Relaxed);
+        st.motion = st.motion.map(|m| m.min(2));
+        let sys_motion = plat::system_motion();
+        MOUVEMENT.store(st.motion.map_or(sys_motion, |m| m as u8), Relaxed);
         let (api_key, key_stored) = (st.api_key.clone(), false);
         let (key_tx, key_rx) = mpsc::channel();
         {
@@ -1538,6 +1540,7 @@ impl App {
             spin_stop: None,
             bandeau: None,
             tried: HashSet::new(),
+            sys_motion,
         };
         app.diag = setup_lines();
         app
@@ -1553,6 +1556,8 @@ impl App {
         if self.scan_rx.is_some() {
             return;
         }
+        self.sys_motion = plat::system_motion();
+        MOUVEMENT.store(self.st.motion.map_or(self.sys_motion, |m| m as u8), Relaxed);
         let (tx, rx) = mpsc::channel();
         let (custom, ctx2) = (self.st.custom.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -2263,16 +2268,19 @@ impl App {
             ui.label("Taille des pochettes :");
             *dirty |= ui.add(egui::Slider::new(&mut self.st.card_w, 120.0..=260.0).show_value(false)).changed();
         });
-        ui.horizontal(|ui| {
+        let noms = ["douces", "réduites", "aucune"];
+        ui.horizontal_wrapped(|ui| {
             ui.label("Animations :");
-            for (i, l) in ["Douces", "Réduites", "Aucune"].into_iter().enumerate() {
-                if ui.radio_value(&mut self.st.motion, i, l).changed() {
-                    MOUVEMENT.store(i as u8, Relaxed);
+            let comme = format!("Comme {} ({})", plat::OS, noms[self.sys_motion as usize]);
+            let mut choix = [(None, comme.as_str()), (Some(0), "Douces"), (Some(1), "Réduites"), (Some(2), "Aucune")];
+            for (v, l) in choix.iter_mut() {
+                if ui.radio_value(&mut self.st.motion, *v, *l).changed() {
                     *dirty = true;
                 }
             }
         });
-        ui.label(RichText::new("Douces : glissements et fondus courts (moins d'un tiers de seconde). Réduites : fondus seulement, rien ne bouge. Aucune : tout change d'un coup. Ce qui se fait au clavier n'est jamais animé.").size(12.5).color(gray));
+        MOUVEMENT.store(self.st.motion.map_or(self.sys_motion, |m| m as u8), Relaxed);
+        ui.label(RichText::new(format!("Douces : glissements et fondus courts (moins d'un tiers de seconde). Réduites : fondus seulement, rien ne bouge. Aucune : tout change d'un coup. Ce qui se fait au clavier n'est jamais animé. « Comme {} » suit {}.", plat::OS, plat::REGLAGE_ANIMATIONS)).size(12.5).color(gray));
 
         title(ui, "Jeux");
         ui.horizontal(|ui| {

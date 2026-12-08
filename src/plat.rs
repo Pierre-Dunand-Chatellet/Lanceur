@@ -14,6 +14,14 @@ pub const OS: &str = if cfg!(windows) {
     "Linux"
 };
 
+pub const REGLAGE_ANIMATIONS: &str = if cfg!(windows) {
+    "Paramètres > Accessibilité > Effets visuels > Effets d'animation"
+} else if cfg!(target_os = "macos") {
+    "Réglages Système > Accessibilité > Affichage > Réduire les animations"
+} else {
+    "le réglage « Animations » de GNOME"
+};
+
 pub const PROGRAMME: &str = if cfg!(windows) {
     "Un .exe ou un raccourci"
 } else if cfg!(target_os = "macos") {
@@ -458,6 +466,42 @@ mod cred {
         };
         let ok = child.stdin.take().is_some_and(|mut i| i.write_all(key.as_bytes()).is_ok());
         child.wait().is_ok_and(|s| s.success()) && ok
+    }
+}
+
+pub fn system_motion() -> u8 {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn SystemParametersInfoW(action: u32, param: u32, out: *mut std::ffi::c_void, ini: u32) -> i32;
+        }
+        const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+        let mut on: i32 = 1;
+        let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as *mut std::ffi::c_void, 0) };
+        if ok != 0 && on == 0 {
+            2
+        } else {
+            0
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let out = Command::new("defaults").args(["read", "com.apple.universalaccess", "reduceMotion"]).output();
+        if out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "1") {
+            1
+        } else {
+            0
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let out = Command::new("gsettings").args(["get", "org.gnome.desktop.interface", "enable-animations"]).stderr(std::process::Stdio::null()).output();
+        if out.is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "false") {
+            2
+        } else {
+            0
+        }
     }
 }
 

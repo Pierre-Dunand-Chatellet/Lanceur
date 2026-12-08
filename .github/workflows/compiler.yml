@@ -65,6 +65,25 @@ jobs:
           Write-Host $liste
           if ($liste -notmatch "Lanceur/steam-api-key") { Write-Host "CLE ABSENTE DU GESTIONNAIRE"; exit 1 }
           cmdkey /delete:Lanceur/steam-api-key
+      - name: Animations coupées dans Windows, l'appli suit
+        shell: pwsh
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          Add-Type -Namespace W -Name Spi -MemberDefinition @"
+          [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] public static extern bool Ecrire(uint a, uint u, IntPtr p, uint f);
+          [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] public static extern bool Lire(uint a, uint u, ref int p, uint f);
+          "@
+          [W.Spi]::Ecrire(0x1043, 0, [IntPtr]::Zero, 2) | Out-Null
+          $v = 1; [W.Spi]::Lire(0x1042, 0, [ref]$v, 0) | Out-Null
+          Write-Host "Effets d'animation de Windows : $v"
+          $conf = Join-Path $env:APPDATA "Lanceur\state.json"
+          $s = Get-Content $conf -Raw | ConvertFrom-Json
+          $s | Add-Member -Force -NotePropertyName page -NotePropertyValue 2
+          $s | Add-Member -Force -NotePropertyName motion -NotePropertyValue $null
+          $s | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM $conf
+          ./ci/capture_windows.ps1 -Exe (Join-Path $env:RUNNER_TEMP "app\lanceur.exe") -Sortie (Join-Path $env:GITHUB_WORKSPACE "captures") -Seule "windows-reglages-sans-animations.png"
+          [W.Spi]::Ecrire(0x1043, 0, [IntPtr]1, 2) | Out-Null
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -172,6 +191,14 @@ jobs:
           cat "$RUNNER_TEMP/lanceur.log" || true
           ls -la "$HOME/Library/Application Support/Lanceur" "$HOME/Library/Caches/Lanceur" || true
           cp "$RUNNER_TEMP/lanceur.log" . || true
+      - name: Visite filmée (essai)
+        continue-on-error: true
+        run: |
+          export HOME="$RUNNER_TEMP/maison"
+          echo '{"page":0,"tab":3,"win":[1000,680],"custom":[["Calculette","/System/Applications/Calculator.app"]]}' > "$HOME/Library/Application Support/Lanceur/state.json"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pyobjc-framework-Quartz
+          "$RUNNER_TEMP/venv/bin/python" ci/visite_macos.py Lanceur.app/Contents/MacOS/lanceur captures
+          ls -la captures
       - name: Paquet
         run: |
           cp LISEZMOI-macos.txt LISEZMOI.txt
@@ -186,3 +213,4 @@ jobs:
             macos-steam.png
             macos-profil.png
             lanceur.log
+            captures/

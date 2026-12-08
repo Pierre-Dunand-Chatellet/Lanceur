@@ -1,4 +1,4 @@
-param([string]$Exe, [string]$Sortie)
+param([string]$Exe, [string]$Sortie, [string]$Seule = "")
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @"
@@ -91,6 +91,7 @@ function Clic([int]$x, [int]$y, [double]$apres = 0.7) {
 }
 function Pause([double]$s) { Start-Sleep -Milliseconds ([int]($s * 1000)) }
 
+if ($Seule) { Photo $Seule; Stop-Process -Id $p.Id; exit 0 }
 Photo "windows-jeux.png"
 $video = Join-Path $Sortie "windows-animations.mp4"
 $ff = Start-Process ffmpeg -PassThru -NoNewWindow -RedirectStandardError (Join-Path $Sortie "ffmpeg.log") -ArgumentList @(

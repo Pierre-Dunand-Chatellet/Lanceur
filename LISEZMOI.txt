@@ -44,8 +44,9 @@ Astuces
   - Clic droit sur un jeu : dossier, page du magasin, pochette perso, masquer, désinstaller.
   - Tape directement pour chercher. Flèches + Entrée pour lancer. Échap efface. F5 rescanne.
   - Réglages > « Au lancement d'un jeu » : rester ouvert, se réduire ou se fermer.
-  - Réglages > Animations : Douces (par défaut), Réduites (fondus seulement) ou Aucune.
-    Le réglage « effets d'animation » de Windows n'est pas lu : choisis ici.
+  - Réglages > Animations : « Comme Windows » par défaut. Si les effets d'animation
+    sont coupés dans Windows (Paramètres > Accessibilité > Effets visuels), l'appli
+    n'anime rien. Tu peux aussi choisir Douces, Réduites (fondus seulement) ou Aucune.
 
 Ça ne marche pas ?
   Ouvre les Réglages (roue en bas à gauche), section Diagnostic : elle dit ce que l'appli a trouvé (Steam,
