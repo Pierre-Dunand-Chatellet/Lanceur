@@ -35,7 +35,10 @@ Les LISEZMOI du zip et de l'archive expliquent le reste. Page de présentation :
 - Profil : heures totales, jeux les plus joués, derniers lancés.
 - Réglages : comportement au lancement d'un jeu, couleur, taille des pochettes, animations, jeux ajoutés à la main, clé d'API, diagnostic.
 - Se réduit ou se ferme au lancement d'un jeu, au choix ; retient la taille de la fenêtre.
-- Animations courtes (moins de 0,3 s, ralenti en fin de mouvement) : la pilule blanche glisse d'un onglet à l'autre, les pochettes se soulèvent au survol, les images apparaissent en fondu, le panneau des amis et les messages glissent légèrement. Rien n'est animé au clavier. Réglages > Animations : Douces, Réduites (fondus seulement, rien ne bouge) ou Aucune.
+- Animations courtes (moins de 0,3 s, ralenti en fin de mouvement) : la pilule blanche glisse d'un onglet à l'autre, les pochettes se soulèvent au survol, les images apparaissent en fondu, le grand bandeau se replie quand un filtre le cache, le panneau des amis et les messages glissent légèrement, l'icône Rescanner tourne si la recherche dure plus de 0,3 s. Rien n'est animé au clavier. Réglages > Animations : Douces, Réduites (fondus seulement, rien ne bouge) ou Aucune.
+
+  ![Les onglets, le survol des pochettes et le bandeau qui se replie avec le filtre « Installés » (bibliothèque de démonstration)](docs/animations.gif)
+
 - Lisible par les lecteurs d'écran (Narrateur, NVDA, VoiceOver, Orca) : chaque bouton, onglet et pochette a un nom.
 - Même programme, même code sur les trois systèmes : seul `src/plat.rs` change d'un système à l'autre.
 
@@ -57,7 +60,7 @@ Les LISEZMOI du zip et de l'archive expliquent le reste. Page de présentation :
 
 ## Compiler
 
-Le fichier `.github/workflows/compiler.yml` compile pour les trois systèmes, lance les tests, ouvre l'application sur un écran virtuel avec un faux Steam et fabrique les archives.
+Le fichier `.github/workflows/compiler.yml` compile pour les trois systèmes, lance les tests, ouvre l'application sur un écran virtuel avec un faux Steam et fabrique les archives. Sous Windows, il fait aussi une visite guidée de l'appli (`ci/capture_windows.ps1`, OpenGL logiciel de Mesa), en garde des captures et une vidéo, et vérifie qu'une clé laissée dans `state.json` passe dans le Gestionnaire d'identification.
 
 
 Il faut la chaîne Rust (cible `x86_64-pc-windows-gnu` ou `-msvc`) :

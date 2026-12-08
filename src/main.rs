@@ -1114,6 +1114,7 @@ struct App {
     key_edit: String,
     api_key: String,
     key_stored: bool,
+    key_rx: Option<mpsc::Receiver<(String, bool)>>,
     view: Option<(usize, usize, String, u8, usize)>,
     shown: HashMap<String, f64>,
     kbd_at: f64,
@@ -1121,6 +1122,10 @@ struct App {
     hero_t0: f64,
     hero_id: Option<String>,
     fade_all: bool,
+    scan_t0: f64,
+    spin_stop: Option<(f32, f64)>,
+    bandeau: Option<String>,
+    tried: HashSet<String>,
 }
 
 fn gras() -> egui::FontFamily {
@@ -1265,13 +1270,17 @@ fn draw_star(p: &egui::Painter, c: egui::Pos2, r: f32, filled: bool, col: Color3
 }
 
 fn draw_refresh(p: &egui::Painter, c: egui::Pos2, col: Color32) {
+    draw_refresh_turned(p, c, col, 0.0);
+}
+
+fn draw_refresh_turned(p: &egui::Painter, c: egui::Pos2, col: Color32, rot: f32) {
     use std::f32::consts::PI;
     let rad = 8.0;
     let at = |a: f32| c + Vec2::new(a.cos(), a.sin()) * rad;
-    let pts: Vec<egui::Pos2> = (0..=24).map(|i| at(-PI / 3.0 + i as f32 * (1.5 * PI) / 24.0)).collect();
+    let pts: Vec<egui::Pos2> = (0..=24).map(|i| at(rot - PI / 3.0 + i as f32 * (1.5 * PI) / 24.0)).collect();
     let end = *pts.last().unwrap();
     p.add(egui::Shape::line(pts, egui::Stroke::new(2.0, col)));
-    let a = -PI / 3.0 + 1.5 * PI;
+    let a = rot - PI / 3.0 + 1.5 * PI;
     let tan = Vec2::new(-a.sin(), a.cos());
     let n = Vec2::new(a.cos(), a.sin());
     p.add(egui::Shape::convex_polygon(vec![end + tan * 5.5, end + n * 4.0, end - n * 4.0], col, egui::Stroke::NONE));
@@ -1453,21 +1462,22 @@ impl App {
         st.on_launch = st.on_launch.min(2);
         st.motion = st.motion.min(2);
         MOUVEMENT.store(st.motion as u8, Relaxed);
-        let (api_key, key_stored) = if st.api_key.is_empty() {
-            match plat::key_load() {
-                Some(k) => (k, true),
-                None => (String::new(), false),
-            }
-        } else {
-            let k = std::mem::take(&mut st.api_key);
-            if plat::key_save(&k) {
-                save_state(&st);
-                (k, true)
-            } else {
-                st.api_key = k.clone();
-                (k, false)
-            }
-        };
+        let (api_key, key_stored) = (st.api_key.clone(), false);
+        let (key_tx, key_rx) = mpsc::channel();
+        {
+            let (pending, ctx) = (st.api_key.clone(), cc.egui_ctx.clone());
+            std::thread::spawn(move || {
+                let found = if pending.is_empty() {
+                    plat::key_load().map(|k| (k, true))
+                } else {
+                    Some((pending.clone(), plat::key_save(&pending)))
+                };
+                if let Some(f) = found {
+                    let _ = key_tx.send(f);
+                    ctx.request_repaint();
+                }
+            });
+        }
         st.accent = st.accent.min(ACCENTS.len() - 1);
         st.card_w = if st.card_w.is_finite() { st.card_w.clamp(120.0, 260.0) } else { 170.0 };
         cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
@@ -1516,6 +1526,7 @@ impl App {
             key_edit,
             api_key,
             key_stored,
+            key_rx: Some(key_rx),
             view: None,
             shown: HashMap::new(),
             kbd_at: -1.0,
@@ -1523,6 +1534,10 @@ impl App {
             hero_t0: -1.0,
             hero_id: None,
             fade_all: false,
+            scan_t0: 0.0,
+            spin_stop: None,
+            bandeau: None,
+            tried: HashSet::new(),
         };
         app.diag = setup_lines();
         app
@@ -1545,6 +1560,7 @@ impl App {
             ctx2.request_repaint();
         });
         self.scan_rx = Some(rx);
+        self.scan_t0 = ctx.input(|i| i.time);
         self.restart_friends(ctx);
     }
 
@@ -1587,6 +1603,28 @@ impl App {
             self.shown.remove(key);
         }
         a
+    }
+
+    fn spin(&self, ctx: &egui::Context, now: f64) -> (f32, f32) {
+        if !moves() {
+            return (0.0, 1.0);
+        }
+        if self.scan_rx.is_some() {
+            let e = (now - self.scan_t0 - 0.3) as f32;
+            if e <= 0.0 {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f32(0.3));
+                return (0.0, 1.0);
+            }
+            ctx.request_repaint();
+            let ramp = e.min(0.25) / 0.25;
+            let turn = std::f32::consts::TAU / 0.9;
+            let angle = if e < 0.25 { turn * e * ramp / 2.0 } else { turn * (e - 0.125) };
+            return (angle, 0.0);
+        }
+        match self.spin_stop {
+            Some((angle, t0)) if angle != 0.0 => (angle, since(ctx, t0, 0.2)),
+            _ => (0.0, 1.0),
+        }
     }
 
     fn forget(&mut self, key: &str) {
@@ -1807,7 +1845,7 @@ impl App {
         let hero = self.image(now_t, format!("hero:{}", g.id), Kind::Hero, || (g.hero.clone(), Self::cover_srcs(&g)));
         let logo = self.image(now_t, format!("logo:{}", g.id), Kind::Logo, || (g.logo.clone(), vec![]));
         let logo_key = format!("logo:{}", g.id);
-        let logo_wait = self.requested.get(&logo_key).is_some_and(|t| now_t - t < 1.5) && !self.missing.contains(&logo_key);
+        let logo_wait = !self.tried.contains(&logo_key) && self.requested.get(&logo_key).is_some_and(|t| now_t - t < 1.5) && !self.missing.contains(&logo_key);
         if logo.is_none() && logo_wait {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(1600));
         }
@@ -2282,6 +2320,7 @@ impl App {
         });
         if apply && self.key_edit.trim() != self.api_key {
             let k = self.key_edit.trim().to_string();
+            self.key_rx = None;
             self.key_stored = plat::key_save(&k);
             self.st.api_key = if self.key_stored { String::new() } else { k.clone() };
             self.api_key = k;
@@ -2293,7 +2332,9 @@ impl App {
         if ui.link(RichText::new("Créer une clé sur steamcommunity.com/dev/apikey").size(13.0)).clicked() {
             open_url("https://steamcommunity.com/dev/apikey");
         }
-        let ou = if self.api_key.is_empty() {
+        let ou = if self.key_rx.is_some() {
+            format!("Lecture de {}…", plat::TROUSSEAU)
+        } else if self.api_key.is_empty() {
             format!("Une clé enregistrée ici est gardée dans {}, pas dans un fichier.", plat::TROUSSEAU)
         } else if self.key_stored {
             format!("La clé est gardée dans {}, pas dans un fichier.", plat::TROUSSEAU)
@@ -2331,12 +2372,28 @@ impl eframe::App for App {
         CLAVIER.store(time - self.kbd_at < 0.15, Relaxed);
         while let Ok((key, ci)) = self.rx.try_recv() {
             self.requested.remove(&key);
+            self.tried.insert(key.clone());
             match ci {
                 Some(ci) => {
                     self.shown.insert(key.clone(), time);
                     self.tex.insert(key.clone(), ctx.load_texture(key, ci, egui::TextureOptions::LINEAR));
                 }
                 None => drop(self.missing.insert(key)),
+            }
+        }
+        if let Some((k, stored)) = self.key_rx.as_ref().and_then(|r| r.try_recv().ok()) {
+            self.key_rx = None;
+            if stored && !self.st.api_key.is_empty() {
+                self.st.api_key.clear();
+                save_state(&self.st);
+            }
+            self.key_stored = stored;
+            if k != self.api_key {
+                if self.key_edit == self.api_key {
+                    self.key_edit = k.clone();
+                }
+                self.api_key = k;
+                self.restart_friends(ctx);
             }
         }
         while let Ok(m) = self.friends_rx.try_recv() {
@@ -2360,6 +2417,7 @@ impl eframe::App for App {
         if let Some(games) = self.scan_rx.as_ref().and_then(|r| r.try_recv().ok()) {
             self.games = games;
             self.diag = setup_lines();
+            self.spin_stop = Some((self.spin(ctx, time).0, time));
             self.scan_rx = None;
             let ids: HashSet<String> = self.games.iter().map(|g| g.id.clone()).collect();
             let keep = |k: &String| k.starts_with("ava:") || ids.contains(k.split_once(':').filter(|(p, _)| *p == "hero" || *p == "logo").map_or(k.as_str(), |(_, r)| r));
@@ -2411,6 +2469,7 @@ impl eframe::App for App {
                 ui.spacing_mut().item_spacing = Vec2::new(0.0, 8.0);
                 let ind_shape = ui.painter().add(egui::Shape::Noop);
                 let mut icons: Vec<(egui::Rect, Dessin, f32)> = vec![];
+                let mut refresh = None;
                 let mut pages: Vec<(usize, egui::Rect)> = vec![];
                 ui.vertical_centered(|ui| {
                     let (r, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
@@ -2429,7 +2488,7 @@ impl eframe::App for App {
                     }
                     let scanning = self.scan_rx.is_some();
                     let (resp, h) = nav_button(ui, None, if scanning { "Recherche des jeux…" } else { "Rescanner les bibliothèques (F5)" });
-                    icons.push((resp.rect, draw_refresh, h));
+                    refresh = Some((resp.rect, h));
                     if resp.clicked() {
                         rescan = true;
                         manual = true;
@@ -2453,6 +2512,16 @@ impl eframe::App for App {
                 for (r, draw, h) in icons {
                     let cov = ind.map_or(0.0, |i| overlap(i, r));
                     draw(ui.painter(), r.center(), mix(mix(DOUX, Color32::WHITE, h), FOND, cov));
+                }
+                if let Some((r, h)) = refresh {
+                    let col = mix(DOUX, Color32::WHITE, h);
+                    let (angle, a) = self.spin(ui.ctx(), time);
+                    if a < 1.0 {
+                        draw_refresh_turned(&ui.painter().clone().with_clip_rect(r), r.center(), col.gamma_multiply(1.0 - a), angle);
+                    }
+                    if a > 0.0 {
+                        draw_refresh(ui.painter(), r.center(), col.gamma_multiply(a));
+                    }
                 }
             });
 
@@ -2559,20 +2628,34 @@ impl eframe::App for App {
             }
             let scroll = area.show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(14.0, 14.0);
+                let min_h = BARRE_H + 4.0;
+                let bid = egui::Id::unique("bandeau");
                 if page == PAGE_JEUX {
-                    match vedette {
-                        Some(i) => {
-                            ui.scope(|ui| {
-                                ui.multiply_opacity(hero_a);
-                                if let Some(a) = self.hero(ui, i, hero_h, accent, time) {
-                                    act = Some((i, a));
-                                }
-                            });
+                    let target = if vedette.is_some() { hero_h } else { min_h };
+                    let h = tween(ctx, bid, vedette.is_some() as usize, target, 0.26, true);
+                    if let Some(i) = vedette {
+                        self.bandeau = Some(self.games[i].id.clone());
+                    }
+                    let shown = vedette.or_else(|| self.bandeau.as_ref().and_then(|id| self.games.iter().position(|g| &g.id == id)));
+                    let frac = ((h - min_h) / (hero_h - min_h).max(1.0)).clamp(0.0, 1.0);
+                    match shown {
+                        Some(i) if h > min_h + 0.5 => {
+                            let w = ui.available_width();
+                            let gap = ui.spacing().item_spacing.y;
+                            let (space, _) = ui.allocate_exact_size(Vec2::new(w, h - gap * (1.0 - frac)), Sense::hover());
+                            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(space.min, Vec2::new(w, hero_h))));
+                            child.set_clip_rect(space.intersect(ui.clip_rect()));
+                            child.multiply_opacity(hero_a * if vedette.is_some() { 1.0 } else { frac });
+                            let r = self.hero(&mut child, i, hero_h, accent, time);
+                            if let (Some(a), true) = (r, vedette.is_some()) {
+                                act = Some((i, a));
+                            }
                         }
-                        None => ui.add_space(BARRE_H + 4.0),
+                        _ => ui.add_space(min_h),
                     }
                 } else {
-                    ui.add_space(BARRE_H + 4.0);
+                    ctx.data_mut(|d| d.remove::<Tween>(bid));
+                    ui.add_space(min_h);
                 }
                 egui::Frame::new().inner_margin(egui::Margin { left: MARGE as i8, right: MARGE as i8, top: 4, bottom: 24 }).show(ui, |ui| {
                     ui.multiply_opacity(head_a);

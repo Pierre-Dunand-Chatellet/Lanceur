@@ -17,6 +17,59 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - run: cargo test --release
+      - name: Compiler
+        run: cargo build --release
+      - name: Ouvrir l'appli avec un faux Steam et filmer les animations
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          $racine = Join-Path $env:RUNNER_TEMP "Steam"
+          New-Item -ItemType Directory -Force $racine | Out-Null
+          python -m pip install --quiet pillow
+          python ci/faux_steam.py $racine (Join-Path $env:LOCALAPPDATA "Lanceur\covers")
+          reg add "HKCU\Software\Valve\Steam" /v SteamPath /t REG_SZ /d $racine /f
+          $conf = Join-Path $env:APPDATA "Lanceur"
+          New-Item -ItemType Directory -Force $conf | Out-Null
+          '{"page":0,"tab":3,"win":[1000,680],"custom":[["Bloc-notes","C:\\Windows\\notepad.exe"]]}' | Set-Content -Encoding utf8NoBOM (Join-Path $conf "state.json")
+          gh release download --repo pal1000/mesa-dist-win --pattern "mesa3d-*-release-msvc.7z" --dir $env:RUNNER_TEMP
+          $archive = Get-ChildItem $env:RUNNER_TEMP -Filter "mesa3d-*-release-msvc.7z" | Select-Object -First 1
+          Write-Host "OpenGL logiciel : $($archive.Name)"
+          7z x $archive.FullName "-o$env:RUNNER_TEMP\mesa" | Out-Null
+          $app = Join-Path $env:RUNNER_TEMP "app"
+          New-Item -ItemType Directory -Force $app | Out-Null
+          Copy-Item target\release\lanceur.exe $app
+          foreach ($d in "opengl32.dll", "libgallium_wgl.dll", "libglapi.dll") {
+            $f = Join-Path $env:RUNNER_TEMP "mesa\x64\$d"
+            if (Test-Path $f) { Copy-Item $f $app }
+          }
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Out-Null }
+          $sortie = Join-Path $env:GITHUB_WORKSPACE "captures"
+          New-Item -ItemType Directory -Force $sortie | Out-Null
+          ./ci/capture_windows.ps1 -Exe (Join-Path $app "lanceur.exe") -Sortie $sortie
+      - name: Une clé gardée dans state.json passe dans le Gestionnaire d'identification
+        shell: pwsh
+        env:
+          GALLIUM_DRIVER: llvmpipe
+        run: |
+          $conf = Join-Path $env:APPDATA "Lanceur\state.json"
+          $s = Get-Content $conf -Raw | ConvertFrom-Json
+          $s | Add-Member -Force -NotePropertyName api_key -NotePropertyValue "0123456789abcdef0123456789abcdef"
+          $s | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM $conf
+          $p = Start-Process (Join-Path $env:RUNNER_TEMP "app\lanceur.exe") -PassThru
+          Start-Sleep 12
+          Stop-Process -Id $p.Id
+          if ((Get-Content $conf -Raw) -match "api_key") { Write-Host "LA CLE EST RESTEE DANS state.json"; exit 1 }
+          $liste = cmdkey /list:Lanceur/steam-api-key | Out-String
+          Write-Host $liste
+          if ($liste -notmatch "Lanceur/steam-api-key") { Write-Host "CLE ABSENTE DU GESTIONNAIRE"; exit 1 }
+          cmdkey /delete:Lanceur/steam-api-key
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows
+          path: captures/
 
   linux:
     runs-on: ubuntu-22.04
