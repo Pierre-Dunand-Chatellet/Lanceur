@@ -1127,6 +1127,7 @@ struct App {
     bandeau: Option<String>,
     tried: HashSet<String>,
     sys_motion: u8,
+    motion_rx: mpsc::Receiver<u8>,
 }
 
 fn gras() -> egui::FontFamily {
@@ -1464,6 +1465,14 @@ impl App {
         st.motion = st.motion.map(|m| m.min(2));
         let sys_motion = plat::system_motion();
         MOUVEMENT.store(st.motion.map_or(sys_motion, |m| m as u8), Relaxed);
+        let (motion_tx, motion_rx) = mpsc::channel();
+        {
+            let ctx = cc.egui_ctx.clone();
+            plat::watch_motion(sys_motion, move |m| {
+                let _ = motion_tx.send(m);
+                ctx.request_repaint();
+            });
+        }
         let (api_key, key_stored) = (st.api_key.clone(), false);
         let (key_tx, key_rx) = mpsc::channel();
         {
@@ -1541,6 +1550,7 @@ impl App {
             bandeau: None,
             tried: HashSet::new(),
             sys_motion,
+            motion_rx,
         };
         app.diag = setup_lines();
         app
@@ -2388,6 +2398,10 @@ impl eframe::App for App {
                 }
                 None => drop(self.missing.insert(key)),
             }
+        }
+        if let Some(m) = self.motion_rx.try_iter().last() {
+            self.sys_motion = m;
+            MOUVEMENT.store(self.st.motion.map_or(m, |m| m as u8), Relaxed);
         }
         if let Some((k, stored)) = self.key_rx.as_ref().and_then(|r| r.try_recv().ok()) {
             self.key_rx = None;

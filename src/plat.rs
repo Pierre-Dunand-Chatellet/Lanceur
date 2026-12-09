@@ -505,6 +505,53 @@ pub fn system_motion() -> u8 {
     }
 }
 
+/// Prévient quand le réglage d'animations du système change pendant que l'appli
+/// est ouverte. Linux : `gsettings monitor` (rien ne tourne tant que rien ne
+/// change). Windows et macOS : relecture toutes les 2 s dans un fil à part
+/// (un appel système sous Windows, un petit `defaults read` sous macOS).
+pub fn watch_motion(mut last: u8, on_change: impl Fn(u8) + Send + 'static) {
+    std::thread::spawn(move || {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            use std::io::BufRead;
+            let mut cmd = Command::new("gsettings");
+            cmd.args(["monitor", "org.gnome.desktop.interface", "enable-animations"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            // Le noyau arrête `gsettings monitor` quand l'appli se ferme (ou plante).
+            #[cfg(target_os = "linux")]
+            unsafe {
+                use std::os::unix::process::CommandExt;
+                cmd.pre_exec(|| {
+                    libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+                    Ok(())
+                });
+            }
+            let Ok(mut child) = cmd.spawn() else {
+                return;
+            };
+            let Some(out) = child.stdout.take() else { return };
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                let now = if line.trim_end().ends_with("false") { 2 } else { 0 };
+                if now != last {
+                    last = now;
+                    on_change(now);
+                }
+            }
+            let _ = child.wait();
+        }
+        #[cfg(any(windows, target_os = "macos"))]
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let now = system_motion();
+            if now != last {
+                last = now;
+                on_change(now);
+            }
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

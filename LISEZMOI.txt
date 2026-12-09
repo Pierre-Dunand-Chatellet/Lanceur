@@ -46,7 +46,7 @@ Astuces
   - Réglages > « Au lancement d'un jeu » : rester ouvert, se réduire ou se fermer.
   - Réglages > Animations : « Comme Windows » par défaut. Si les effets d'animation
     sont coupés dans Windows (Paramètres > Accessibilité > Effets visuels), l'appli
-    n'anime rien. Tu peux aussi choisir Douces, Réduites (fondus seulement) ou Aucune.
+    n'anime rien, et suit le changement sans redémarrer. Tu peux aussi choisir Douces, Réduites (fondus seulement) ou Aucune.
 
 Ça ne marche pas ?
   Ouvre les Réglages (roue en bas à gauche), section Diagnostic : elle dit ce que l'appli a trouvé (Steam,
