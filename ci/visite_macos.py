@@ -85,6 +85,7 @@ def touche(code):
 
 
 photo("macos-jeux.png")
+subprocess.run(["screencapture", "-x", os.path.join(sortie, "macos-bureau.png")])
 video = subprocess.Popen(["screencapture", "-x", "-v", "-V", "52", "-R", zone, os.path.join(sortie, "macos-animations.mov")], stdin=subprocess.DEVNULL)
 time.sleep(1.5)
 

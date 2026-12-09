@@ -104,6 +104,7 @@ if ($Seule) {
     Photo $Seule; Stop-Process -Id $p.Id; Stop-Process -Id $decor.Id; exit 0
 }
 Photo "windows-jeux.png"
+Ecran "windows-bureau.png"
 $video = Join-Path $Sortie "windows-animations.mp4"
 $ff = Start-Process ffmpeg -PassThru -NoNewWindow -RedirectStandardError (Join-Path $Sortie "ffmpeg.log") -ArgumentList @(
     "-y", "-f", "gdigrab", "-framerate", "30", "-offset_x", $o.X, "-offset_y", $o.Y, "-video_size", "${W}x${H}", "-draw_mouse", "1",

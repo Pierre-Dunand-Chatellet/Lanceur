@@ -50,6 +50,10 @@ jobs:
           Write-Host "Effets de transparence avant : $((Get-ItemProperty $perso -ErrorAction SilentlyContinue).EnableTransparency)"
           New-Item -Force $perso -ErrorAction SilentlyContinue | Out-Null
           Set-ItemProperty $perso EnableTransparency 1 -Type DWord
+          # Le Windows de GitHub a les « Effets d'animation » coupés : on les active pour filmer
+          # (l'étape « Animations coupées » les recoupe ensuite, appli ouverte).
+          Add-Type -Namespace W -Name Spi0 -MemberDefinition '[DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] public static extern bool Ecrire(uint a, uint u, IntPtr p, uint f);'
+          [W.Spi0]::Ecrire(0x1043, 0, [IntPtr]1, 2) | Out-Null
           $sortie = Join-Path $env:GITHUB_WORKSPACE "captures"
           New-Item -ItemType Directory -Force $sortie | Out-Null
           ./ci/capture_windows.ps1 -Exe (Join-Path $app "lanceur.exe") -Sortie $sortie
@@ -208,6 +212,8 @@ jobs:
           defaults write com.apple.universalaccess reduceMotion -bool false || true
           echo "Réduire les animations : $avant -> $(defaults read com.apple.universalaccess reduceMotion 2>/dev/null || echo absent)"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pyobjc-framework-Quartz
+          "$RUNNER_TEMP/venv/bin/python" ci/decor_macos.py "$RUNNER_TEMP/derriere.png"
+          open -a Preview "$RUNNER_TEMP/derriere.png" && sleep 4 || true
           "$RUNNER_TEMP/venv/bin/python" ci/visite_macos.py Lanceur.app/Contents/MacOS/lanceur captures
           [ "$avant" = 1 ] && defaults write com.apple.universalaccess reduceMotion -bool true || true
           ls -la captures
