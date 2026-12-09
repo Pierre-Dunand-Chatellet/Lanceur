@@ -88,7 +88,7 @@ jobs:
           $conf = Join-Path $env:APPDATA "Lanceur\state.json"
           $s = Get-Content $conf -Raw | ConvertFrom-Json
           $s | Add-Member -Force -NotePropertyName page -NotePropertyValue 2
-          $s | Add-Member -Force -NotePropertyName motion -NotePropertyValue $null
+          $s | Add-Member -Force -NotePropertyName animations -NotePropertyValue $null
           $s | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM $conf
           ./ci/capture_windows.ps1 -Exe (Join-Path $env:RUNNER_TEMP "app\lanceur.exe") -Sortie (Join-Path $env:GITHUB_WORKSPACE "captures") -Seule "windows-reglages-sans-animations.png" -CouperAnimations
           $v = 1; [W.Spi]::Lire(0x1042, 0, [ref]$v, 0) | Out-Null

@@ -37,7 +37,7 @@ Ce qu'il lit et ce qu'il envoie
     et l'icône lanceur.png).
 
 Ce qui marche, et ce qui manque sous Linux
-  - Fond légèrement transparent et animations douces (Réglages > Effets visuels > Désactivés pour tout couper).
+  - Fond transparent (Réglages > Transparence) et animations douces (Réglages > Effets visuels > Désactivés pour tout couper).
   - Onglets Steam / Autres / Tout, Profil, Réglages, amis Steam, installés et à installer, temps de jeu,
     tri, recherche au clavier, clic droit, favoris, jeux masqués : comme sous Windows.
   - Il n'y a pas d'onglet Epic : Epic Games n'a pas de lanceur pour Linux.

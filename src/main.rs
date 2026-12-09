@@ -133,12 +133,17 @@ struct State {
     custom: Vec<(String, String)>,
     #[serde(skip_serializing_if = "String::is_empty")]
     api_key: String,
+    /// `None` : comme le système. Nouvelle clé (avant : « motion », qui valait « comme le
+    /// système » par défaut) pour que tout le monde reparte sur Douces.
+    #[serde(rename = "animations")]
     motion: Option<usize>,
     effects: bool,
+    /// 0 : presque opaque, 1 : très transparent.
+    transparence: f32,
 }
 impl Default for State {
     fn default() -> Self {
-        State { favs: HashSet::new(), last: HashMap::new(), accent: 0, card_w: 170.0, page: 0, tab: 0, sort: 2, hidden: HashSet::new(), on_launch: 0, win: None, maximized: false, custom: vec![], api_key: String::new(), motion: None, effects: true }
+        State { favs: HashSet::new(), last: HashMap::new(), accent: 0, card_w: 170.0, page: 0, tab: 0, sort: 2, hidden: HashSet::new(), on_launch: 0, win: None, maximized: false, custom: vec![], api_key: String::new(), motion: Some(0), effects: true, transparence: 0.5 }
     }
 }
 fn state_path() -> PathBuf {
@@ -1526,6 +1531,7 @@ impl App {
         st.sort = st.sort.min(2);
         st.on_launch = st.on_launch.min(2);
         st.motion = st.motion.map(|m| m.min(2));
+        st.transparence = if st.transparence.is_finite() { st.transparence.clamp(0.0, 1.0) } else { 0.5 };
         let sys_motion = plat::system_motion();
         MOUVEMENT.store(niveau(&st, sys_motion), Relaxed);
         let (motion_tx, motion_rx) = mpsc::channel();
@@ -1625,14 +1631,21 @@ impl App {
     /// Fond transparent (flouté sous Windows 11) et animations, ou rien du tout.
     fn apply_effects(&mut self) {
         self.flou = plat::backdrop(self.fenetre, self.st.effects);
-        let (f, b) = match (self.st.effects, self.flou) {
-            (false, _) => (255, 255),
-            (true, true) => (150, 178),
-            (true, false) => (205, 220),
-        };
-        FOND_A.store(f, Relaxed);
-        BARRE_A.store(b, Relaxed);
+        self.apply_alpha();
         MOUVEMENT.store(niveau(&self.st, self.sys_motion), Relaxed);
+    }
+
+    /// Opacité du fond selon le curseur « Transparence ». Avec le flou de Windows 11 on
+    /// peut descendre plus bas : ce qui est derrière reste flou, donc le texte reste lisible.
+    fn apply_alpha(&self) {
+        let t = self.st.transparence;
+        let f = match (self.st.effects, self.flou) {
+            (false, _) => 255.0,
+            (true, true) => 230.0 - 160.0 * t,
+            (true, false) => 250.0 - 90.0 * t,
+        };
+        FOND_A.store(f.round() as u8, Relaxed);
+        BARRE_A.store((f + (255.0 - f) * 0.27).round() as u8, Relaxed);
     }
 
     fn restart_friends(&mut self, ctx: &egui::Context) {
@@ -2376,6 +2389,15 @@ impl App {
         });
         let noms = ["douces", "réduites", "aucune"];
         ui.add_enabled_ui(self.st.effects, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Transparence :");
+                ui.label(RichText::new("opaque").size(12.5).color(gray));
+                if ui.add(egui::Slider::new(&mut self.st.transparence, 0.0..=1.0).show_value(false)).changed() {
+                    self.apply_alpha();
+                    *dirty = true;
+                }
+                ui.label(RichText::new("transparent").size(12.5).color(gray));
+            });
             ui.horizontal_wrapped(|ui| {
                 ui.label("Animations :");
                 let comme = format!("Comme {} ({})", plat::OS, noms[self.sys_motion as usize]);
@@ -2393,7 +2415,7 @@ impl App {
         } else if self.flou {
             "Le fond de la fenêtre est transparent et flouté (Acrylique).".to_string()
         } else {
-            format!("Le fond de la fenêtre est légèrement transparent{}.", if cfg!(windows) { " (le flou demande Windows 11)" } else { "" })
+            format!("Le fond de la fenêtre est transparent{} : le curseur règle à quel point.", if cfg!(windows) { " (le flou demande Windows 11)" } else { "" })
         };
         ui.label(RichText::new(format!("{fond_txt} Douces : glissements et fondus d'environ 0,4 s. Réduites : fondus seulement, rien ne bouge. Aucune : tout change d'un coup. Ce qui se fait au clavier n'est jamais animé. « Comme {} » suit {}.", plat::OS, plat::REGLAGE_ANIMATIONS)).size(12.5).color(gray));
 
@@ -3044,6 +3066,18 @@ impl eframe::App for App {
 mod tests {
     use super::*;
     use std::time::Instant;
+    #[test]
+    fn reglages_effets() {
+        // Ancien fichier : « motion » à null voulait dire « comme le système » ; on repart sur Douces.
+        let st: State = serde_json::from_str(r#"{"motion":null}"#).unwrap();
+        assert_eq!((st.motion, st.effects, st.transparence), (Some(0), true, 0.5));
+        let st: State = serde_json::from_str(r#"{"animations":null,"effects":false,"transparence":1.0}"#).unwrap();
+        assert_eq!((st.motion, st.effects, st.transparence), (None, false, 1.0));
+        assert_eq!(niveau(&st, 0), 2, "effets désactivés : aucune animation");
+        let json = serde_json::to_string(&State::default()).unwrap();
+        assert!(json.contains(r#""animations":0"#) && !json.contains("motion"), "{json}");
+    }
+
     #[test]
     #[ignore = "dépend de l'installation Steam/Epic de ce PC"]
     fn scan_timing() {
