@@ -38,7 +38,7 @@ Les LISEZMOI du zip et de l'archive expliquent le reste. Page de présentation :
 - Fond de fenêtre transparent : flouté sous Windows 11 (effet « Acrylique » du système, qui suit les « Effets de transparence » de Windows), simplement translucide sous Windows 10, macOS et Linux. Le grand bandeau se fond dans ce fond. Réglages > Effets visuels > Désactivés : fond opaque et plus aucune animation.
 - Animations douces (environ 0,4 s, ralenti en fin de mouvement) : la pilule blanche glisse d'un onglet à l'autre, les pochettes se soulèvent au survol, les images apparaissent en fondu, le grand bandeau se replie quand un filtre le cache, le panneau des amis et les messages glissent légèrement, l'icône Rescanner tourne si la recherche dure plus de 0,3 s. Rien n'est animé au clavier. Réglages > Animations : « Comme le système » par défaut (Windows : Effets d'animation ; macOS : Réduire les animations ; Linux : réglage Animations de GNOME), suivi en direct si on le change pendant que l'appli est ouverte, ou Douces, Réduites (fondus seulement, rien ne bouge), Aucune.
 
-  ![Les onglets, le survol des pochettes et le bandeau qui se replie avec le filtre « Installés » (bibliothèque de démonstration)](docs/animations.gif)
+  ![Les onglets, le survol des pochettes et le bandeau qui se replie avec le filtre « Installés » (bibliothèque de démonstration, sous Linux, devant une fenêtre colorée qu'on voit à travers le fond)](docs/animations.gif)
 
   Vidéo complète filmée sous Windows 11 par la CI : [docs/windows-animations.mp4](docs/windows-animations.mp4) (52 s, rendu logiciel sans carte graphique, donc moins fluide que sur un vrai PC).
 
