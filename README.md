@@ -40,7 +40,7 @@ Les LISEZMOI du zip et de l'archive expliquent le reste. Page de présentation :
 
   ![Les onglets, le survol des pochettes et le bandeau qui se replie avec le filtre « Installés » (bibliothèque de démonstration, sous Linux, devant une fenêtre colorée qu'on voit à travers le fond)](docs/animations.gif)
 
-  Vidéo complète filmée sous Windows 11 par la CI : [docs/windows-animations.mp4](docs/windows-animations.mp4) (52 s, rendu logiciel sans carte graphique, donc moins fluide que sur un vrai PC).
+  Visites complètes filmées par la CI, mode Douces : [Windows 11](docs/windows-animations.mp4) et [macOS](docs/macos-animations.mp4) (52 s chacune, sur des machines sans carte graphique : moins fluide que sur un vrai PC, et sous Windows le flou Acrylique y est remplacé par le gris uni que Windows met quand il ne peut pas flouter).
 
 - Lisible par les lecteurs d'écran (Narrateur, NVDA, VoiceOver, Orca) : chaque bouton, onglet et pochette a un nom.
 - Même programme, même code sur les trois systèmes : seul `src/plat.rs` change d'un système à l'autre.
