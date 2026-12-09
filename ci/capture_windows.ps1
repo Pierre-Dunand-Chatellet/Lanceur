@@ -1,4 +1,4 @@
-param([string]$Exe, [string]$Sortie, [string]$Seule = "")
+param([string]$Exe, [string]$Sortie, [string]$Seule = "", [switch]$CouperAnimations)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @"
@@ -20,6 +20,7 @@ public static class U {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr apres, int x, int y, int w, int hh, uint f);
+    [DllImport("user32.dll")] public static extern bool SystemParametersInfoW(uint a, uint u, IntPtr p, uint f);
     public static System.Collections.Generic.List<string> Fenetres(uint pid) {
         var l = new System.Collections.Generic.List<string>();
         EnumWindows((h, x) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid) { var sb = new System.Text.StringBuilder(256); GetWindowText(h, sb, 256); l.Add(h.ToString() + " visible=" + IsWindowVisible(h) + " titre='" + sb.ToString() + "'"); } return true; }, IntPtr.Zero);
@@ -39,6 +40,8 @@ function Ecran([string]$nom) {
 }
 Write-Host "Session $([System.Diagnostics.Process]::GetCurrentProcess().SessionId), interactive=$([Environment]::UserInteractive), ecran $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
 Get-ChildItem (Split-Path $Exe) | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
+$decor = Start-Process pwsh -ArgumentList "-NoProfile", "-File", (Join-Path $PSScriptRoot "decor_windows.ps1") -PassThru
+Start-Sleep 4
 $journal = Join-Path $Sortie "lanceur.log"
 $p = Start-Process -FilePath $Exe -PassThru -RedirectStandardError $journal -RedirectStandardOutput (Join-Path $Sortie "lanceur-out.log")
 $h = [IntPtr]::Zero
@@ -91,7 +94,15 @@ function Clic([int]$x, [int]$y, [double]$apres = 0.7) {
 }
 function Pause([double]$s) { Start-Sleep -Milliseconds ([int]($s * 1000)) }
 
-if ($Seule) { Photo $Seule; Stop-Process -Id $p.Id; exit 0 }
+if ($Seule) {
+    if ($CouperAnimations) {
+        # Pendant que l'appli est ouverte : elle doit suivre sans redémarrer.
+        Photo ("avant-" + $Seule)
+        [U]::SystemParametersInfoW(0x1043, 0, [IntPtr]::Zero, 2) | Out-Null
+        Start-Sleep 4
+    }
+    Photo $Seule; Stop-Process -Id $p.Id; Stop-Process -Id $decor.Id; exit 0
+}
 Photo "windows-jeux.png"
 $video = Join-Path $Sortie "windows-animations.mp4"
 $ff = Start-Process ffmpeg -PassThru -NoNewWindow -RedirectStandardError (Join-Path $Sortie "ffmpeg.log") -ArgumentList @(
@@ -126,4 +137,5 @@ $ff.WaitForExit(60000) | Out-Null
 if ($p.HasExited) { Write-Host "L'APPLI S'EST ARRETEE PENDANT LA VISITE"; Get-Content $journal; exit 1 }
 Write-Host "Toujours vivante apres la visite"
 Stop-Process -Id $p.Id
+Stop-Process -Id $decor.Id -ErrorAction SilentlyContinue
 Get-ChildItem $Sortie

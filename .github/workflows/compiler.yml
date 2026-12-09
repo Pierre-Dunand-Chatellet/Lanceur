@@ -45,6 +45,11 @@ jobs:
             if (Test-Path $f) { Copy-Item $f $app }
           }
           if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress | Out-Null }
+          # « Effets de transparence » de Windows, sans quoi le flou Acrylique est remplacé par un fond uni.
+          $perso = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
+          Write-Host "Effets de transparence avant : $((Get-ItemProperty $perso -ErrorAction SilentlyContinue).EnableTransparency)"
+          New-Item -Force $perso -ErrorAction SilentlyContinue | Out-Null
+          Set-ItemProperty $perso EnableTransparency 1 -Type DWord
           $sortie = Join-Path $env:GITHUB_WORKSPACE "captures"
           New-Item -ItemType Directory -Force $sortie | Out-Null
           ./ci/capture_windows.ps1 -Exe (Join-Path $app "lanceur.exe") -Sortie $sortie
@@ -74,15 +79,16 @@ jobs:
           [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] public static extern bool Ecrire(uint a, uint u, IntPtr p, uint f);
           [DllImport("user32.dll", EntryPoint = "SystemParametersInfoW")] public static extern bool Lire(uint a, uint u, ref int p, uint f);
           "@
-          [W.Spi]::Ecrire(0x1043, 0, [IntPtr]::Zero, 2) | Out-Null
-          $v = 1; [W.Spi]::Lire(0x1042, 0, [ref]$v, 0) | Out-Null
-          Write-Host "Effets d'animation de Windows : $v"
+          $v = 0; [W.Spi]::Lire(0x1042, 0, [ref]$v, 0) | Out-Null
+          Write-Host "Effets d'animation de Windows au départ : $v (coupés par le script une fois l'appli ouverte)"
           $conf = Join-Path $env:APPDATA "Lanceur\state.json"
           $s = Get-Content $conf -Raw | ConvertFrom-Json
           $s | Add-Member -Force -NotePropertyName page -NotePropertyValue 2
           $s | Add-Member -Force -NotePropertyName motion -NotePropertyValue $null
           $s | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM $conf
-          ./ci/capture_windows.ps1 -Exe (Join-Path $env:RUNNER_TEMP "app\lanceur.exe") -Sortie (Join-Path $env:GITHUB_WORKSPACE "captures") -Seule "windows-reglages-sans-animations.png"
+          ./ci/capture_windows.ps1 -Exe (Join-Path $env:RUNNER_TEMP "app\lanceur.exe") -Sortie (Join-Path $env:GITHUB_WORKSPACE "captures") -Seule "windows-reglages-sans-animations.png" -CouperAnimations
+          $v = 1; [W.Spi]::Lire(0x1042, 0, [ref]$v, 0) | Out-Null
+          Write-Host "Effets d'animation de Windows après : $v"
           [W.Spi]::Ecrire(0x1043, 0, [IntPtr]1, 2) | Out-Null
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
@@ -196,8 +202,14 @@ jobs:
         run: |
           export HOME="$RUNNER_TEMP/maison"
           echo '{"page":0,"tab":3,"win":[1000,680],"custom":[["Calculette","/System/Applications/Calculator.app"]]}' > "$HOME/Library/Application Support/Lanceur/state.json"
+          # Le Mac de GitHub a « Réduire les animations » : on le coupe le temps de la visite,
+          # pour filmer le mode Douces (l'appli suit le réglage du système).
+          avant=$(defaults read com.apple.universalaccess reduceMotion 2>/dev/null || echo absent)
+          defaults write com.apple.universalaccess reduceMotion -bool false || true
+          echo "Réduire les animations : $avant -> $(defaults read com.apple.universalaccess reduceMotion 2>/dev/null || echo absent)"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pyobjc-framework-Quartz
           "$RUNNER_TEMP/venv/bin/python" ci/visite_macos.py Lanceur.app/Contents/MacOS/lanceur captures
+          [ "$avant" = 1 ] && defaults write com.apple.universalaccess reduceMotion -bool true || true
           ls -la captures
       - name: Paquet
         run: |

@@ -505,6 +505,64 @@ pub fn system_motion() -> u8 {
     }
 }
 
+/// La fenêtre native, pour `backdrop` (HWND sous Windows, 0 ailleurs).
+pub fn native_window(cc: &eframe::CreationContext<'_>) -> isize {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        if let Ok(h) = cc.window_handle() {
+            if let RawWindowHandle::Win32(w) = h.as_raw() {
+                return w.hwnd.get();
+            }
+        }
+    }
+    let _ = cc;
+    0
+}
+
+/// Windows 11 : flou « Acrylique » derrière la fenêtre (et barre de titre sombre).
+/// Renvoie vrai si le flou est actif. Ailleurs : rien, la fenêtre est juste transparente.
+pub fn backdrop(window: isize, on: bool) -> bool {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        #[repr(C)]
+        struct Marges {
+            gauche: i32,
+            droite: i32,
+            haut: i32,
+            bas: i32,
+        }
+        #[link(name = "dwmapi")]
+        extern "system" {
+            fn DwmSetWindowAttribute(h: isize, attr: u32, val: *const c_void, size: u32) -> i32;
+            fn DwmExtendFrameIntoClientArea(h: isize, m: *const Marges) -> i32;
+        }
+        const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+        const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+        const DWMSBT_NONE: i32 = 1;
+        const DWMSBT_TRANSIENTWINDOW: i32 = 3;
+        if window == 0 {
+            return false;
+        }
+        let sombre: i32 = 1;
+        let n = if on { -1 } else { 0 };
+        let marges = Marges { gauche: n, droite: n, haut: n, bas: n };
+        let kind = if on { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
+        unsafe {
+            DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &sombre as *const i32 as *const c_void, 4);
+            DwmExtendFrameIntoClientArea(window, &marges);
+            // Échoue avant Windows 11 22H2 : la fenêtre reste transparente, sans flou.
+            DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &kind as *const i32 as *const c_void, 4) >= 0 && on
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, on);
+        false
+    }
+}
+
 /// Prévient quand le réglage d'animations du système change pendant que l'appli
 /// est ouverte. Linux : `gsettings monitor` (rien ne tourne tant que rien ne
 /// change). Windows et macOS : relecture toutes les 2 s dans un fil à part

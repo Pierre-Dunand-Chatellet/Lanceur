@@ -33,6 +33,7 @@ Ce qu'il lit et ce qu'il envoie
   - Pour tout enlever : supprime Lanceur.app et ces deux dossiers « Lanceur ».
 
 Ce qui marche, et ce qui est incertain sur Mac
+  - Fond légèrement transparent et animations douces (Réglages > Effets visuels > Désactivés pour tout couper).
   - Onglets Steam / Autres / Tout, Profil, Réglages, amis Steam, installés et à installer, temps de jeu,
     tri, recherche au clavier, clic droit, favoris, jeux masqués : comme sous Windows.
   - Epic Games : Lanceur cherche les données du lanceur Epic dans les dossiers où elles

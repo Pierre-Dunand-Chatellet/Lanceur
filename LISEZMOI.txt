@@ -44,6 +44,8 @@ Astuces
   - Clic droit sur un jeu : dossier, page du magasin, pochette perso, masquer, désinstaller.
   - Tape directement pour chercher. Flèches + Entrée pour lancer. Échap efface. F5 rescanne.
   - Réglages > « Au lancement d'un jeu » : rester ouvert, se réduire ou se fermer.
+  - Fond transparent et flouté (Windows 11 ; translucide sous Windows 10) et animations douces.
+    Réglages > Effets visuels > Désactivés : fond opaque, plus rien n'est animé.
   - Réglages > Animations : « Comme Windows » par défaut. Si les effets d'animation
     sont coupés dans Windows (Paramètres > Accessibilité > Effets visuels), l'appli
     n'anime rien, et suit le changement sans redémarrer. Tu peux aussi choisir Douces, Réduites (fondus seulement) ou Aucune.

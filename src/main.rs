@@ -134,10 +134,11 @@ struct State {
     #[serde(skip_serializing_if = "String::is_empty")]
     api_key: String,
     motion: Option<usize>,
+    effects: bool,
 }
 impl Default for State {
     fn default() -> Self {
-        State { favs: HashSet::new(), last: HashMap::new(), accent: 0, card_w: 170.0, page: 0, tab: 0, sort: 2, hidden: HashSet::new(), on_launch: 0, win: None, maximized: false, custom: vec![], api_key: String::new(), motion: None }
+        State { favs: HashSet::new(), last: HashMap::new(), accent: 0, card_w: 170.0, page: 0, tab: 0, sort: 2, hidden: HashSet::new(), on_launch: 0, win: None, maximized: false, custom: vec![], api_key: String::new(), motion: None, effects: true }
     }
 }
 fn state_path() -> PathBuf {
@@ -1128,6 +1129,9 @@ struct App {
     tried: HashSet<String>,
     sys_motion: u8,
     motion_rx: mpsc::Receiver<u8>,
+    /// Fenêtre native (HWND sous Windows), pour le flou Acrylique.
+    fenetre: isize,
+    flou: bool,
 }
 
 fn gras() -> egui::FontFamily {
@@ -1149,6 +1153,32 @@ fn apply_theme(ctx: &egui::Context, accent: Color32) {
 }
 
 static MOUVEMENT: AtomicU8 = AtomicU8::new(0);
+/// Opacité du fond de la fenêtre (255 = opaque, moins quand le fond est transparent).
+static FOND_A: AtomicU8 = AtomicU8::new(255);
+static BARRE_A: AtomicU8 = AtomicU8::new(255);
+/// Toutes les durées d'animation sont multipliées par ce facteur.
+const LENTEUR: f32 = 1.6;
+
+fn fond() -> Color32 {
+    FOND.gamma_multiply(FOND_A.load(Relaxed) as f32 / 255.0)
+}
+
+fn barre() -> Color32 {
+    BARRE.gamma_multiply(BARRE_A.load(Relaxed) as f32 / 255.0)
+}
+
+fn transparent() -> bool {
+    FOND_A.load(Relaxed) < 255
+}
+
+/// 0 douces, 1 réduites, 2 aucune : ce que l'appli fait vraiment.
+fn niveau(st: &State, sys: u8) -> u8 {
+    if !st.effects {
+        2
+    } else {
+        st.motion.map_or(sys, |m| m as u8)
+    }
+}
 static CLAVIER: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
@@ -1168,6 +1198,7 @@ impl Tween {
 }
 
 fn tween(ctx: &egui::Context, id: egui::Id, key: usize, target: f32, secs: f32, moves: bool) -> f32 {
+    let secs = secs * LENTEUR;
     let now = ctx.input(|i| i.time);
     let level = MOUVEMENT.load(Relaxed);
     let instant = level == 2 || (moves && level == 1) || CLAVIER.load(Relaxed);
@@ -1193,7 +1224,7 @@ fn since(ctx: &egui::Context, t0: f64, secs: f32) -> f32 {
     if MOUVEMENT.load(Relaxed) == 2 {
         return 1.0;
     }
-    let t = ((ctx.input(|i| i.time) - t0) as f32 / secs).clamp(0.0, 1.0);
+    let t = ((ctx.input(|i| i.time) - t0) as f32 / (secs * LENTEUR)).clamp(0.0, 1.0);
     if t < 1.0 {
         ctx.request_repaint();
     }
@@ -1239,6 +1270,38 @@ fn gradient(p: &egui::Painter, r: egui::Rect, a: Color32, b: Color32, horizontal
     m.colored_vertex(r.left_bottom(), bl);
     m.add_triangle(0, 1, 2);
     m.add_triangle(0, 2, 3);
+    p.add(m);
+}
+
+/// Un rectangle aux couleurs de coins `[haut gauche, haut droit, bas droit, bas gauche]`,
+/// texturé ou non. Avec `cut`, tout ce qui est sous `cut` s'efface jusqu'au bas,
+/// pour que le bandeau se fonde dans un fond transparent.
+fn quad(p: &egui::Painter, r: egui::Rect, c: [Color32; 4], tex: Option<(egui::TextureId, egui::Rect)>, cut: Option<f32>) {
+    let (id, uv) = tex.unwrap_or((egui::TextureId::default(), egui::Rect::from_min_max(egui::epaint::WHITE_UV, egui::epaint::WHITE_UV)));
+    let mut m = egui::Mesh::with_texture(id);
+    let mut band = |y0: f32, y1: f32, top: [Color32; 2], bottom: [Color32; 2]| {
+        let n = m.vertices.len() as u32;
+        let v = |y: f32| egui::lerp(uv.min.y..=uv.max.y, (y - r.min.y) / r.height().max(1.0));
+        for (pos, uvp, col) in [
+            (egui::pos2(r.min.x, y0), egui::pos2(uv.min.x, v(y0)), top[0]),
+            (egui::pos2(r.max.x, y0), egui::pos2(uv.max.x, v(y0)), top[1]),
+            (egui::pos2(r.max.x, y1), egui::pos2(uv.max.x, v(y1)), bottom[1]),
+            (egui::pos2(r.min.x, y1), egui::pos2(uv.min.x, v(y1)), bottom[0]),
+        ] {
+            m.vertices.push(egui::epaint::Vertex { pos, uv: uvp, color: col });
+        }
+        m.add_triangle(n, n + 1, n + 2);
+        m.add_triangle(n, n + 2, n + 3);
+    };
+    match cut {
+        Some(y) if y > r.min.y && y < r.max.y => {
+            let f = (y - r.min.y) / r.height();
+            let mid = [mix(c[0], c[3], f), mix(c[1], c[2], f)];
+            band(r.min.y, y, [c[0], c[1]], mid);
+            band(y, r.max.y, mid, [Color32::TRANSPARENT; 2]);
+        }
+        _ => band(r.min.y, r.max.y, [c[0], c[1]], [c[3], c[2]]),
+    }
     p.add(m);
 }
 
@@ -1464,7 +1527,7 @@ impl App {
         st.on_launch = st.on_launch.min(2);
         st.motion = st.motion.map(|m| m.min(2));
         let sys_motion = plat::system_motion();
-        MOUVEMENT.store(st.motion.map_or(sys_motion, |m| m as u8), Relaxed);
+        MOUVEMENT.store(niveau(&st, sys_motion), Relaxed);
         let (motion_tx, motion_rx) = mpsc::channel();
         {
             let ctx = cc.egui_ctx.clone();
@@ -1551,9 +1614,25 @@ impl App {
             tried: HashSet::new(),
             sys_motion,
             motion_rx,
+            fenetre: plat::native_window(cc),
+            flou: false,
         };
         app.diag = setup_lines();
+        app.apply_effects();
         app
+    }
+
+    /// Fond transparent (flouté sous Windows 11) et animations, ou rien du tout.
+    fn apply_effects(&mut self) {
+        self.flou = plat::backdrop(self.fenetre, self.st.effects);
+        let (f, b) = match (self.st.effects, self.flou) {
+            (false, _) => (255, 255),
+            (true, true) => (150, 178),
+            (true, false) => (205, 220),
+        };
+        FOND_A.store(f, Relaxed);
+        BARRE_A.store(b, Relaxed);
+        MOUVEMENT.store(niveau(&self.st, self.sys_motion), Relaxed);
     }
 
     fn restart_friends(&mut self, ctx: &egui::Context) {
@@ -1567,7 +1646,7 @@ impl App {
             return;
         }
         self.sys_motion = plat::system_motion();
-        MOUVEMENT.store(self.st.motion.map_or(self.sys_motion, |m| m as u8), Relaxed);
+        MOUVEMENT.store(niveau(&self.st, self.sys_motion), Relaxed);
         let (tx, rx) = mpsc::channel();
         let (custom, ctx2) = (self.st.custom.clone(), ctx.clone());
         std::thread::spawn(move || {
@@ -1868,21 +1947,27 @@ impl App {
         let hero_a = self.alpha(&ctx, &format!("hero:{}", g.id));
         let logo_a = self.alpha(&ctx, &logo_key);
         let p = ui.painter_at(rect);
-        p.rect_filled(rect, 0.0, SURFACE);
+        // Fond transparent : le bas du bandeau s'efface pour laisser voir derrière la fenêtre.
+        let cut = transparent().then_some(rect.max.y - h * 0.55);
+        quad(&p, rect, [SURFACE; 4], None, cut);
         if hero.is_none() || hero_a < 1.0 {
-            gradient(&p, rect, SURFACE, placeholder(&g.name), true);
+            let pl = placeholder(&g.name);
+            quad(&p, rect, [SURFACE, pl, pl, SURFACE], None, cut);
         }
         if let Some(t) = &hero {
-            egui::Image::new(t).uv(cover_uv(t.size_vec2(), rect)).tint(Color32::WHITE.gamma_multiply(hero_a)).paint_at(ui, rect);
+            quad(&p, rect, [Color32::WHITE.gamma_multiply(hero_a); 4], Some((t.id(), cover_uv(t.size_vec2(), rect))), cut);
         }
         let w = rect.width();
         let text_w = (w * 0.55).clamp(320.0, 600.0);
         let plateau = rect.min.x + MARGE + text_w;
         let ombre = FOND.gamma_multiply(0.86);
-        p.rect_filled(egui::Rect::from_min_max(rect.min, egui::pos2(plateau, rect.max.y)), 0.0, ombre);
-        gradient(&p, egui::Rect::from_min_max(egui::pos2(plateau, rect.min.y), egui::pos2(plateau + w * 0.3, rect.max.y)), ombre, Color32::TRANSPARENT, true);
-        gradient(&p, egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + 120.0)), FOND.gamma_multiply(0.7), Color32::TRANSPARENT, false);
-        gradient(&p, egui::Rect::from_min_max(egui::pos2(rect.min.x, rect.max.y - h * 0.55), rect.max), Color32::TRANSPARENT, FOND, false);
+        let t = Color32::TRANSPARENT;
+        quad(&p, egui::Rect::from_min_max(rect.min, egui::pos2(plateau, rect.max.y)), [ombre; 4], None, cut);
+        quad(&p, egui::Rect::from_min_max(egui::pos2(plateau, rect.min.y), egui::pos2(plateau + w * 0.3, rect.max.y)), [ombre, t, t, ombre], None, cut);
+        gradient(&p, egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + 120.0)), FOND.gamma_multiply(0.7), t, false);
+        if cut.is_none() {
+            gradient(&p, egui::Rect::from_min_max(egui::pos2(rect.min.x, rect.max.y - h * 0.55), rect.max), t, FOND, false);
+        }
 
         let x0 = rect.min.x + MARGE;
         let small = h < 400.0;
@@ -2278,19 +2363,39 @@ impl App {
             ui.label("Taille des pochettes :");
             *dirty |= ui.add(egui::Slider::new(&mut self.st.card_w, 120.0..=260.0).show_value(false)).changed();
         });
-        let noms = ["douces", "réduites", "aucune"];
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Animations :");
-            let comme = format!("Comme {} ({})", plat::OS, noms[self.sys_motion as usize]);
-            let mut choix = [(None, comme.as_str()), (Some(0), "Douces"), (Some(1), "Réduites"), (Some(2), "Aucune")];
-            for (v, l) in choix.iter_mut() {
-                if ui.radio_value(&mut self.st.motion, *v, *l).changed() {
-                    *dirty = true;
-                }
+        ui.horizontal(|ui| {
+            ui.label("Effets visuels :");
+            let mut on = self.st.effects;
+            ui.radio_value(&mut on, true, "Activés");
+            ui.radio_value(&mut on, false, "Désactivés");
+            if on != self.st.effects {
+                self.st.effects = on;
+                self.apply_effects();
+                *dirty = true;
             }
         });
-        MOUVEMENT.store(self.st.motion.map_or(self.sys_motion, |m| m as u8), Relaxed);
-        ui.label(RichText::new(format!("Douces : glissements et fondus courts (moins d'un tiers de seconde). Réduites : fondus seulement, rien ne bouge. Aucune : tout change d'un coup. Ce qui se fait au clavier n'est jamais animé. « Comme {} » suit {}.", plat::OS, plat::REGLAGE_ANIMATIONS)).size(12.5).color(gray));
+        let noms = ["douces", "réduites", "aucune"];
+        ui.add_enabled_ui(self.st.effects, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Animations :");
+                let comme = format!("Comme {} ({})", plat::OS, noms[self.sys_motion as usize]);
+                let mut choix = [(None, comme.as_str()), (Some(0), "Douces"), (Some(1), "Réduites"), (Some(2), "Aucune")];
+                for (v, l) in choix.iter_mut() {
+                    if ui.radio_value(&mut self.st.motion, *v, *l).changed() {
+                        *dirty = true;
+                    }
+                }
+            });
+        });
+        MOUVEMENT.store(niveau(&self.st, self.sys_motion), Relaxed);
+        let fond_txt = if !self.st.effects {
+            "Désactivés : fond opaque et rien n'est animé.".to_string()
+        } else if self.flou {
+            "Le fond de la fenêtre est transparent et flouté (Acrylique).".to_string()
+        } else {
+            format!("Le fond de la fenêtre est légèrement transparent{}.", if cfg!(windows) { " (le flou demande Windows 11)" } else { "" })
+        };
+        ui.label(RichText::new(format!("{fond_txt} Douces : glissements et fondus d'environ 0,4 s. Réduites : fondus seulement, rien ne bouge. Aucune : tout change d'un coup. Ce qui se fait au clavier n'est jamais animé. « Comme {} » suit {}.", plat::OS, plat::REGLAGE_ANIMATIONS)).size(12.5).color(gray));
 
         title(ui, "Jeux");
         ui.horizontal(|ui| {
@@ -2381,6 +2486,14 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        if transparent() {
+            [0.0; 4]
+        } else {
+            FOND.to_normalized_gamma_f32()
+        }
+    }
+
     fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
         let (time, focused) = ctx.input(|i| (i.time, i.focused));
@@ -2401,7 +2514,7 @@ impl eframe::App for App {
         }
         if let Some(m) = self.motion_rx.try_iter().last() {
             self.sys_motion = m;
-            MOUVEMENT.store(self.st.motion.map_or(m, |m| m as u8), Relaxed);
+            MOUVEMENT.store(niveau(&self.st, m), Relaxed);
         }
         if let Some((k, stored)) = self.key_rx.as_ref().and_then(|r| r.try_recv().ok()) {
             self.key_rx = None;
@@ -2486,7 +2599,7 @@ impl eframe::App for App {
             .exact_size(64.0)
             .resizable(false)
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(BARRE).inner_margin(egui::Margin::symmetric(10, 14)))
+            .frame(egui::Frame::new().fill(barre()).inner_margin(egui::Margin::symmetric(10, 14)))
             .show(root, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(0.0, 8.0);
                 let ind_shape = ui.painter().add(egui::Shape::Noop);
@@ -2638,7 +2751,7 @@ impl eframe::App for App {
         let hero_a = since(ctx, self.hero_t0, 0.2);
         let head_a = if self.fade_all { content_a } else { 1.0 };
 
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(FOND)).show(root, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(fond())).show(root, |ui| {
             let full = ui.max_rect();
             let hero_h = (full.height() * 0.65).clamp(320.0, 470.0);
             let search_focused = ctx.memory(|m| m.focused() == Some(egui::Id::unique("recherche")));
@@ -2812,8 +2925,8 @@ impl eframe::App for App {
 
             let off = scroll.state.clamped_offset().y;
             let bar = egui::Rect::from_min_size(full.min, Vec2::new(full.width(), BARRE_H));
-            let fond = if vedette.is_some() { (off / 120.0).clamp(0.0, 1.0) } else { 1.0 };
-            ui.painter().rect_filled(bar, 0.0, FOND.gamma_multiply(fond));
+            let voile = if vedette.is_some() { (off / 120.0).clamp(0.0, 1.0) } else { 1.0 };
+            ui.painter().rect_filled(bar, 0.0, fond().gamma_multiply(voile));
             ui.interact(bar, egui::Id::unique("barre"), Sense::click());
             let inner = bar.shrink2(Vec2::new(MARGE - 8.0, 17.0));
             let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
@@ -3074,7 +3187,9 @@ fn main() -> eframe::Result {
         .with_inner_size([w.clamp(860.0, 6000.0), h.clamp(420.0, 4000.0)])
         .with_min_inner_size([860.0, 420.0])
         .with_maximized(st.maximized)
-        .with_title("Lanceur");
+        .with_title("Lanceur")
+        // Toujours transparente : le réglage « Effets visuels » s'applique sans redémarrer.
+        .with_transparent(true);
     if let Ok(img) = image::load_from_memory(include_bytes!("../assets/icon256.png")) {
         let rgba = img.to_rgba8();
         viewport = viewport.with_icon(egui::IconData { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() });
