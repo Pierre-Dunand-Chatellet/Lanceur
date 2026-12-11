@@ -119,9 +119,10 @@ Clic 130 $haut 1.0; Clic 230 $haut 1.0; Clic 317 $haut 1.0
 foreach ($x in 199, 421, 643, 865) { Va $x $c 0.3; Pause 0.45 }
 Clic 469 $py 0.8; Clic 549 $py 0.8; Clic 356 $py 0.8
 Clic 729 $py 1.0; Clic 825 101 0.9; Clic 643 101 1.2
-Clic ($W - 115) $haut 1.0
+# Les avatars des amis sont à gauche des boutons ─ ☐ ✕ (130 px).
+Clic ($W - 240) $haut 1.0
 Photo "windows-amis.png"
-foreach ($y in 110, 160, 210, 260) { Va ($W - 200) $y 0.25; Pause 0.35 }
+foreach ($y in 110, 160, 210, 260) { Va ($W - 325) $y 0.25; Pause 0.35 }
 Clic 500 300 0.8
 Clic 31 148 1.2
 Photo "windows-profil.png"
