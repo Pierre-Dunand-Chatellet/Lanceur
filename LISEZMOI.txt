@@ -2,7 +2,7 @@ LANCEUR - un seul endroit pour lancer tes jeux Steam, Epic, Roblox, Minecraft
 =============================================================================
 
 C'est quoi ?
-  Une petite appli (6 Mo, rien à installer) qui affiche tous tes jeux avec leurs
+  Une petite appli (7 Mo, rien à installer) qui affiche tous tes jeux avec leurs
   pochettes, en un clic : Steam, Epic Games, Roblox, Minecraft, et ce que tu ajoutes
   à la main. Elle ne remplace pas Steam ni Epic : elle les lit et leur demande de
   lancer le jeu (ils s'ouvrent tout seuls si besoin).

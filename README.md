@@ -11,8 +11,8 @@ Lanceur ne remplace pas Steam ni Epic : il lit leurs fichiers locaux pour dresse
 | Système | Fichier | Taille |
 |---|---|---|
 | Windows 10 / 11 | [Lanceur-windows.zip](https://github.com/Pierre-Dunand-Chatellet/Lanceur/releases/latest/download/Lanceur-windows.zip) | 3 Mo |
-| Linux (x86_64) | [Lanceur-linux-x86_64.tar.gz](https://github.com/Pierre-Dunand-Chatellet/Lanceur/releases/latest/download/Lanceur-linux-x86_64.tar.gz) | 4 Mo |
-| macOS 11 ou plus (Apple Silicon et Intel) | [Lanceur-macos.zip](https://github.com/Pierre-Dunand-Chatellet/Lanceur/releases/latest/download/Lanceur-macos.zip) | 8 Mo |
+| Linux (x86_64) | [Lanceur-linux-x86_64.tar.gz](https://github.com/Pierre-Dunand-Chatellet/Lanceur/releases/latest/download/Lanceur-linux-x86_64.tar.gz) | 5 Mo |
+| macOS 11 ou plus (Apple Silicon et Intel) | [Lanceur-macos.zip](https://github.com/Pierre-Dunand-Chatellet/Lanceur/releases/latest/download/Lanceur-macos.zip) | 9 Mo |
 
 Rien à installer : on extrait et on lance. Il faut Steam sur l'ordinateur, lancé au moins une fois.
 
@@ -39,7 +39,7 @@ Les LISEZMOI du zip et de l'archive expliquent le reste. Page de présentation :
 - Fond de fenêtre transparent : flouté sous Windows 11 (effet « Acrylique » du système, qui suit les « Effets de transparence » de Windows), simplement translucide sous Windows 10, macOS et Linux. Le grand bandeau se fond dans ce fond. Réglages > Transparence : un curseur, d'« opaque » à « transparent ». Réglages > Effets visuels > Désactivés : fond opaque et plus aucune animation.
 - Animations douces (0,1 à 0,26 s, ralenti en fin de mouvement) : la pilule blanche glisse d'un onglet à l'autre, les pochettes se soulèvent au survol, les images apparaissent en fondu, le grand bandeau se replie quand un filtre le cache, le panneau des amis et les messages glissent légèrement, l'icône Rescanner tourne si la recherche dure plus de 0,3 s. Rien n'est animé au clavier. Réglages > Animations : Douces par défaut, Réduites (fondus seulement, rien ne bouge), Aucune, ou « Comme le système » (Windows : Effets d'animation ; macOS : Réduire les animations ; Linux : réglage Animations de GNOME), suivi en direct si on le change pendant que l'appli est ouverte.
 
-  ![Les onglets, le survol des pochettes et le bandeau qui se replie avec le filtre « Installés » (bibliothèque de démonstration, sous Linux, devant une fenêtre colorée qu'on voit à travers le fond)](docs/animations.gif)
+  ![Les onglets, le survol des pochettes et le bandeau qui se replie avec le filtre « Installés » (bibliothèque de démonstration, filmée sous Windows par la CI : le fond y est gris uni, faute de carte graphique pour le flou)](docs/animations.gif)
 
   Visites complètes filmées par la CI, mode Douces : [Windows 11](docs/windows-animations.mp4) et [macOS](docs/macos-animations.mp4) (52 s chacune, sur des machines sans carte graphique : moins fluide que sur un vrai PC, et sous Windows le flou Acrylique y est remplacé par le gris uni que Windows met quand il ne peut pas flouter).
 
@@ -54,7 +54,7 @@ Les LISEZMOI du zip et de l'archive expliquent le reste. Page de présentation :
 
 ## Comment ça marche
 
-- **Rust** avec [eframe / egui](https://github.com/emilk/egui) (OpenGL). Un seul fichier source, `src/main.rs`. Police : Schibsted Grotesk (licence SIL OFL, dans `assets/fonts`). L'exécutable pèse 6 Mo et ne dépend que de Windows.
+- **Rust** avec [eframe / egui](https://github.com/emilk/egui) (OpenGL). Un seul fichier source, `src/main.rs`. Police : Schibsted Grotesk (licence SIL OFL, dans `assets/fonts`). L'exécutable pèse 7 Mo et ne dépend que de Windows.
 - **Steam** : la liste complète vient du cache local (`appcache/appinfo.vdf` et `packageinfo.vdf`), les jeux installés des manifestes `appmanifest_*.acf`, le temps de jeu de `userdata/<compte>/config/localconfig.vdf`. Le compte est celui marqué `MostRecent` dans `config/loginusers.vdf`. Aucun compte à saisir. Aucune clé d'API nécessaire : la clé ne sert qu'au statut des amis, si on le veut.
 - **Amis Steam** : bloc `"friends"` de `localconfig.vdf` (nom et avatar de chaque personne), sans le compte en cours. Steam y garde aussi des gens croisés récemment : sans clé, la liste peut en contenir. Avatars téléchargés depuis `avatars.steamstatic.com` et mis en cache comme les pochettes. Avec une clé d'API Web Steam saisie dans les Réglages : la vraie liste d'amis, et qui est en ligne ou en jeu, via `api.steampowered.com` une fois par minute. La clé est gardée dans le Gestionnaire d'identification de Windows (« Lanceur/steam-api-key »), le trousseau de macOS ou, sous Linux, le trousseau du bureau via `secret-tool` ; si aucun n'est disponible, en clair dans `state.json` (les Réglages le disent). Une clé déjà présente dans `state.json` y est déplacée au premier lancement. Un clic sur un ami ouvre `steam://friends/message/<id>`.
 - **Epic** : manifestes et cache du catalogue du lanceur Epic (`%ProgramData%\Epic\EpicGamesLauncher\Data`). La liste « à installer » vient de ce cache : elle peut contenir des jeux qu'on ne possède pas. Epic ne garde pas le temps de jeu sur le PC. Le même cache donne la pochette, l'image large et le logo (`DieselGameBoxTall`, `DieselStoreFrontWide`, `DieselGameBoxLogo`).
