@@ -1010,7 +1010,15 @@ fn fit(img: image::DynamicImage, crop: bool) -> image::RgbaImage {
         return img.resize_to_fill(TEX_W, TEX_H, f).to_rgba8();
     }
     let h = img.resize(TEX_W, TEX_H, f).to_rgba8();
-    let mut c = image::RgbaImage::from_pixel(TEX_W, TEX_H, image::Rgba([20, 22, 28, 255]));
+    // image trop large ou trop haute : les bandes vides sont remplies par la même image, floutée et assombrie
+    let fond = image::imageops::blur(&img.resize_to_fill(TEX_W / 8, TEX_H / 8, f).to_rgba8(), 1.5);
+    let mut c = image::imageops::resize(&fond, TEX_W, TEX_H, f);
+    for p in c.pixels_mut() {
+        for k in 0..3 {
+            p[k] = (p[k] as u16 * 45 / 100) as u8;
+        }
+        p[3] = 255;
+    }
     image::imageops::overlay(&mut c, &h, ((TEX_W - h.width()) / 2) as i64, ((TEX_H - h.height()) / 2) as i64);
     c
 }
@@ -1161,8 +1169,6 @@ static MOUVEMENT: AtomicU8 = AtomicU8::new(0);
 /// Opacité du fond de la fenêtre (255 = opaque, moins quand le fond est transparent).
 static FOND_A: AtomicU8 = AtomicU8::new(255);
 static BARRE_A: AtomicU8 = AtomicU8::new(255);
-/// Toutes les durées d'animation sont multipliées par ce facteur.
-const LENTEUR: f32 = 1.6;
 
 fn fond() -> Color32 {
     FOND.gamma_multiply(FOND_A.load(Relaxed) as f32 / 255.0)
@@ -1203,7 +1209,6 @@ impl Tween {
 }
 
 fn tween(ctx: &egui::Context, id: egui::Id, key: usize, target: f32, secs: f32, moves: bool) -> f32 {
-    let secs = secs * LENTEUR;
     let now = ctx.input(|i| i.time);
     let level = MOUVEMENT.load(Relaxed);
     let instant = level == 2 || (moves && level == 1) || CLAVIER.load(Relaxed);
@@ -1229,7 +1234,7 @@ fn since(ctx: &egui::Context, t0: f64, secs: f32) -> f32 {
     if MOUVEMENT.load(Relaxed) == 2 {
         return 1.0;
     }
-    let t = ((ctx.input(|i| i.time) - t0) as f32 / (secs * LENTEUR)).clamp(0.0, 1.0);
+    let t = ((ctx.input(|i| i.time) - t0) as f32 / secs).clamp(0.0, 1.0);
     if t < 1.0 {
         ctx.request_repaint();
     }
@@ -1554,8 +1559,9 @@ impl App {
                 };
                 if let Some(f) = found {
                     let _ = key_tx.send(f);
-                    ctx.request_repaint();
                 }
+                drop(key_tx);
+                ctx.request_repaint();
             });
         }
         st.accent = st.accent.min(ACCENTS.len() - 1);
@@ -2417,7 +2423,7 @@ impl App {
         } else {
             format!("Le fond de la fenêtre est transparent{} : le curseur règle à quel point.", if cfg!(windows) { " (le flou demande Windows 11)" } else { "" })
         };
-        ui.label(RichText::new(format!("{fond_txt} Douces : glissements et fondus d'environ 0,4 s. Réduites : fondus seulement, rien ne bouge. Aucune : tout change d'un coup. Ce qui se fait au clavier n'est jamais animé. « Comme {} » suit {}.", plat::OS, plat::REGLAGE_ANIMATIONS)).size(12.5).color(gray));
+        ui.label(RichText::new(format!("{fond_txt} Douces : glissements et fondus de 0,1 à 0,26 s. Réduites : fondus seulement, rien ne bouge. Aucune : tout change d'un coup. Ce qui se fait au clavier n'est jamais animé. « Comme {} » suit {}.", plat::OS, plat::REGLAGE_ANIMATIONS)).size(12.5).color(gray));
 
         title(ui, "Jeux");
         ui.horizontal(|ui| {
@@ -2478,7 +2484,7 @@ impl App {
             open_url("https://steamcommunity.com/dev/apikey");
         }
         let ou = if self.key_rx.is_some() {
-            format!("Lecture de {}…", plat::TROUSSEAU)
+            format!("Recherche d'une clé dans {}…", plat::TROUSSEAU)
         } else if self.api_key.is_empty() {
             format!("Une clé enregistrée ici est gardée dans {}, pas dans un fichier.", plat::TROUSSEAU)
         } else if self.key_stored {
@@ -2538,7 +2544,11 @@ impl eframe::App for App {
             self.sys_motion = m;
             MOUVEMENT.store(niveau(&self.st, m), Relaxed);
         }
-        if let Some((k, stored)) = self.key_rx.as_ref().and_then(|r| r.try_recv().ok()) {
+        let key_msg = self.key_rx.as_ref().map(|r| r.try_recv());
+        if let Some(Err(mpsc::TryRecvError::Disconnected)) = key_msg {
+            self.key_rx = None;
+        }
+        if let Some(Ok((k, stored))) = key_msg {
             self.key_rx = None;
             if stored && !self.st.api_key.is_empty() {
                 self.st.api_key.clear();
@@ -2815,6 +2825,8 @@ impl eframe::App for App {
                     ui.add_space(min_h);
                 }
                 egui::Frame::new().inner_margin(egui::Margin { left: MARGE as i8, right: MARGE as i8, top: 4, bottom: 24 }).show(ui, |ui| {
+                    // la barre du haut est translucide : rien ne doit défiler dessous, sauf le bandeau
+                    ui.set_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_max(egui::pos2(full.min.x, full.min.y + BARRE_H), full.max)));
                     ui.multiply_opacity(head_a);
                     if page == PAGE_PROFIL {
                         self.profile(ui, accent, time);
@@ -3144,6 +3156,15 @@ mod tests {
         assert!(valid_key("0123456789ABCDEF0123456789abcdef"));
         assert!(!valid_key("0123456789ABCDEF0123456789abcde\""), "pas de guillemet dans la config de curl");
         assert!(!valid_key(""));
+    }
+
+    #[test]
+    fn wide_cover_fills_bands() {
+        let wide = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(460, 215, image::Rgba([200, 100, 0, 255])));
+        let c = fit(wide, false);
+        assert_eq!(c.dimensions(), (TEX_W, TEX_H));
+        assert_eq!(c.get_pixel(TEX_W / 2, TEX_H / 2).0, [200, 100, 0, 255], "l'image entière au milieu");
+        assert_eq!(c.get_pixel(5, 5).0, [90, 45, 0, 255], "la bande du haut : la même couleur, assombrie");
     }
 
     #[test]
