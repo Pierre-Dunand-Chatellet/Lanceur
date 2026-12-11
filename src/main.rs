@@ -16,7 +16,25 @@ use std::{
 
 static LIBRARY_UNREADABLE: AtomicBool = AtomicBool::new(false);
 
-const ACCENTS: [Color32; 2] = [Color32::from_rgb(0x8b, 0x5c, 0xf6), Color32::from_rgb(0xf4, 0x3f, 0x5e)];
+const fn rgb(c: u32) -> Color32 {
+    Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+/// Les deux premières gardent leur place : ce sont les anciens réglages « violet » et « rose ».
+const ACCENTS: [(Color32, &str); 12] = [
+    (rgb(0x8b5cf6), "violet"),
+    (rgb(0xf43f5e), "rose"),
+    (rgb(0xef4444), "rouge"),
+    (rgb(0xf97316), "orange"),
+    (rgb(0xf59e0b), "ambre"),
+    (rgb(0x84cc16), "citron vert"),
+    (rgb(0x22c55e), "vert"),
+    (rgb(0x14b8a6), "turquoise"),
+    (rgb(0x0ea5e9), "bleu ciel"),
+    (rgb(0x3b82f6), "bleu"),
+    (rgb(0x6366f1), "indigo"),
+    (rgb(0xd946ef), "fuchsia"),
+];
+const ROUGE: Color32 = ACCENTS[1].0;
 const FOND: Color32 = Color32::from_rgb(0x0f, 0x10, 0x12);
 const SURFACE: Color32 = Color32::from_rgb(0x19, 0x1b, 0x1f);
 const DOUX: Color32 = Color32::from_rgb(0xb4, 0xb7, 0xbe);
@@ -122,6 +140,9 @@ struct State {
     favs: HashSet<String>,
     last: HashMap<String, u64>,
     accent: usize,
+    /// Couleur choisie dans la roue (« Autre »), prioritaire sur `accent`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    couleur: Option<[u8; 3]>,
     card_w: f32,
     page: usize,
     tab: usize,
@@ -143,7 +164,7 @@ struct State {
 }
 impl Default for State {
     fn default() -> Self {
-        State { favs: HashSet::new(), last: HashMap::new(), accent: 0, card_w: 170.0, page: 0, tab: 0, sort: 2, hidden: HashSet::new(), on_launch: 0, win: None, maximized: false, custom: vec![], api_key: String::new(), motion: Some(0), effects: true, transparence: 0.5 }
+        State { favs: HashSet::new(), last: HashMap::new(), accent: 0, couleur: None, card_w: 170.0, page: 0, tab: 0, sort: 2, hidden: HashSet::new(), on_launch: 0, win: None, maximized: false, custom: vec![], api_key: String::new(), motion: Some(0), effects: true, transparence: 0.5 }
     }
 }
 fn state_path() -> PathBuf {
@@ -1154,6 +1175,10 @@ fn titre() -> egui::FontFamily {
     egui::FontFamily::Name("titre".into())
 }
 
+fn accent_of(st: &State) -> Color32 {
+    st.couleur.map_or(ACCENTS[st.accent.min(ACCENTS.len() - 1)].0, |[r, g, b]| Color32::from_rgb(r, g, b))
+}
+
 fn apply_theme(ctx: &egui::Context, accent: Color32) {
     let mut v = egui::Visuals::dark();
     v.panel_fill = FOND;
@@ -1422,6 +1447,68 @@ fn nav_button(ui: &mut egui::Ui, active: Option<bool>, tip: &str) -> (egui::Resp
     (resp.on_hover_text(tip), h)
 }
 
+/// Sans barre de titre, Windows ne donne plus de bords pour redimensionner : on les refait
+/// (5 px tout autour). L'appui y est retiré des entrées d'egui (voir `raw_input_hook`), sinon
+/// la barre de défilement ou la pochette dessous le recevrait aussi.
+fn edge_dir(p: egui::Pos2, r: egui::Rect) -> Option<(egui::ResizeDirection, egui::CursorIcon)> {
+    use egui::{CursorIcon as C, ResizeDirection as D};
+    let m = 5.0;
+    let (w, e, n, s) = (p.x < r.min.x + m, p.x > r.max.x - m, p.y < r.min.y + m, p.y > r.max.y - m);
+    Some(match (n, s, w, e) {
+        (true, _, true, _) => (D::NorthWest, C::ResizeNwSe),
+        (true, _, _, true) => (D::NorthEast, C::ResizeNeSw),
+        (_, true, true, _) => (D::SouthWest, C::ResizeNeSw),
+        (_, true, _, true) => (D::SouthEast, C::ResizeNwSe),
+        (true, ..) => (D::North, C::ResizeVertical),
+        (_, true, ..) => (D::South, C::ResizeVertical),
+        (_, _, true, _) => (D::West, C::ResizeHorizontal),
+        (_, _, _, true) => (D::East, C::ResizeHorizontal),
+        _ => return None,
+    })
+}
+
+/// Réduire, agrandir et fermer, à droite de la barre du haut (Windows, qui n'a plus de barre de titre).
+fn window_buttons(ui: &mut egui::Ui, maximized: bool) {
+    let ctx = ui.ctx().clone();
+    ui.spacing_mut().item_spacing.x = 0.0;
+    for (k, tip) in [(2, "Fermer"), (1, if maximized { "Restaurer" } else { "Agrandir" }), (0, "Réduire")] {
+        let (r, resp) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+        let h = fade(&ctx, resp.id.with("survol"), resp.hovered(), 0.1);
+        let bg = if k == 2 { Color32::from_rgb(0xe8, 0x11, 0x23) } else { Color32::from_white_alpha(28) };
+        if h > 0.0 {
+            ui.painter().circle_filled(r.center(), 17.0, bg.gamma_multiply(h));
+        }
+        let (c, p, s) = (r.center(), ui.painter(), egui::Stroke::new(1.4, mix(DOUX, Color32::WHITE, h)));
+        match k {
+            0 => {
+                p.line_segment([c + Vec2::new(-6.0, 0.0), c + Vec2::new(6.0, 0.0)], s);
+            }
+            1 if maximized => {
+                p.rect_stroke(egui::Rect::from_center_size(c + Vec2::new(-1.5, 1.5), Vec2::splat(9.0)), 1.5, s, egui::StrokeKind::Inside);
+                p.line_segment([c + Vec2::new(-3.0, -4.5), c + Vec2::new(4.5, -4.5)], s);
+                p.line_segment([c + Vec2::new(4.5, -4.5), c + Vec2::new(4.5, 3.0)], s);
+            }
+            1 => {
+                p.rect_stroke(egui::Rect::from_center_size(c, Vec2::splat(11.0)), 1.5, s, egui::StrokeKind::Inside);
+            }
+            _ => {
+                p.line_segment([c + Vec2::splat(-5.5), c + Vec2::splat(5.5)], s);
+                p.line_segment([c + Vec2::new(-5.5, 5.5), c + Vec2::new(5.5, -5.5)], s);
+            }
+        }
+        if resp.on_hover_text(tip).clicked() {
+            ctx.send_viewport_cmd(match k {
+                0 => egui::ViewportCommand::Minimized(true),
+                1 => egui::ViewportCommand::Maximized(!maximized),
+                _ => egui::ViewportCommand::Close,
+            });
+        }
+    }
+    ui.add_space(6.0);
+    ui.spacing_mut().item_spacing.x = 10.0;
+}
+
 fn pill_row(ui: &mut egui::Ui, id: egui::Id, items: &[(&str, Option<usize>)], active: Option<usize>, idle: Color32, role: egui::Role) -> Option<usize> {
     let font = FontId::new(14.0, gras());
     let mut cells = vec![];
@@ -1567,7 +1654,7 @@ impl App {
         st.accent = st.accent.min(ACCENTS.len() - 1);
         st.card_w = if st.card_w.is_finite() { st.card_w.clamp(120.0, 260.0) } else { 170.0 };
         cc.egui_ctx.set_theme(egui::ThemePreference::Dark);
-        apply_theme(&cc.egui_ctx, ACCENTS[st.accent]);
+        apply_theme(&cc.egui_ctx, accent_of(&st));
         let games = scan_all(&st.custom);
         let (jobs, rx) = spawn_loader(cc.egui_ctx.clone());
         let (pick_tx, pick_rx) = mpsc::channel();
@@ -2182,7 +2269,7 @@ impl App {
                 });
                 ui.add_space(8.0);
                 let note = match (&self.friends_err, self.friends_live) {
-                    (Some(e), _) => RichText::new(e.as_str()).color(ACCENTS[1]),
+                    (Some(e), _) => RichText::new(e.as_str()).color(ROUGE),
                     (None, true) => RichText::new("Statut lu avec ta clé d'API Steam, mis à jour chaque minute.").color(DOUX),
                     (None, false) => RichText::new("Sans clé d'API, Steam ne dit pas qui est en ligne. Cette liste vient du cache de Steam sur ce PC : elle peut contenir des gens croisés en jeu.").color(DOUX),
                 };
@@ -2366,19 +2453,35 @@ impl App {
         title(ui, "Apparence");
         ui.horizontal(|ui| {
             ui.label("Couleur :");
-            for (i, nom) in ["violet", "rose"].into_iter().enumerate() {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (i, (c, nom)) in ACCENTS.into_iter().enumerate() {
                 let (r, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
-                ui.painter().circle_filled(r.center(), 10.0, ACCENTS[i]);
-                if i == self.st.accent {
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, self.st.couleur.is_none() && i == self.st.accent, nom));
+                ui.painter().circle_filled(r.center(), 10.0, c);
+                if self.st.couleur.is_none() && i == self.st.accent {
                     ui.painter().circle_stroke(r.center(), 13.0, egui::Stroke::new(2.0, Color32::WHITE));
                 }
                 if resp.on_hover_text(nom).clicked() {
                     self.st.accent = i;
-                    apply_theme(ui.ctx(), ACCENTS[i]);
+                    self.st.couleur = None;
+                    apply_theme(ui.ctx(), c);
                     *dirty = true;
                 }
             }
-            ui.add_space(24.0);
+            ui.add_space(8.0);
+            let c = accent_of(&self.st).to_array();
+            let mut c3 = [c[0], c[1], c[2]];
+            let resp = egui::color_picker::color_edit_button_srgb(ui, &mut c3);
+            if self.st.couleur.is_some() {
+                ui.painter().rect_stroke(resp.rect.expand(3.0), 4.0, egui::Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Outside);
+            }
+            if resp.on_hover_text("Autre couleur, au choix").changed() {
+                self.st.couleur = Some(c3);
+                apply_theme(ui.ctx(), accent_of(&self.st));
+                *dirty = true;
+            }
+        });
+        ui.horizontal(|ui| {
             ui.label("Taille des pochettes :");
             *dirty |= ui.add(egui::Slider::new(&mut self.st.card_w, 120.0..=260.0).show_value(false)).changed();
         });
@@ -2514,6 +2617,25 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let maxi = raw.viewports.get(&raw.viewport_id).and_then(|v| v.maximized).unwrap_or(false);
+        let Some(r) = raw.screen_rect.filter(|_| cfg!(windows) && !maxi) else { return };
+        let mut start = None;
+        raw.events.retain(|e| match e {
+            egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } => match edge_dir(*pos, r) {
+                Some((d, _)) => {
+                    start = Some(d);
+                    false
+                }
+                None => true,
+            },
+            _ => true,
+        });
+        if let Some(d) = start {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(d));
+        }
+    }
+
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
         if transparent() {
             [0.0; 4]
@@ -2590,7 +2712,7 @@ impl eframe::App for App {
             let keep = |k: &String| k.starts_with("ava:") || ids.contains(k.split_once(':').filter(|(p, _)| *p == "hero" || *p == "logo").map_or(k.as_str(), |(_, r)| r));
             self.tex.retain(|k, _| keep(k));
         }
-        let accent = ACCENTS[self.st.accent.min(ACCENTS.len() - 1)];
+        let accent = accent_of(&self.st);
         let mut rescan = ctx.input(|i| i.key_pressed(egui::Key::F5));
         let mut manual = rescan;
         rescan |= focused && !self.was_focused && time - self.last_scan > 10.0;
@@ -2639,10 +2761,6 @@ impl eframe::App for App {
                 let mut refresh = None;
                 let mut pages: Vec<(usize, egui::Rect)> = vec![];
                 ui.vertical_centered(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
-                    ui.painter().rect_filled(r, 11.0, accent);
-                    ui.painter().text(r.center() + Vec2::new(1.0, 1.0), egui::Align2::CENTER_CENTER, "L", FontId::new(23.0, titre()), Color32::WHITE);
-                    ui.add_space(14.0);
                     for (page, tip, draw) in [(PAGE_JEUX, "Jeux", draw_grid as Dessin), (PAGE_PROFIL, "Profil", draw_person)] {
                         let (resp, h) = nav_button(ui, Some(self.st.page == page), tip);
                         icons.push((resp.rect, draw, h));
@@ -2961,7 +3079,15 @@ impl eframe::App for App {
             let bar = egui::Rect::from_min_size(full.min, Vec2::new(full.width(), BARRE_H));
             let voile = if vedette.is_some() { (off / 120.0).clamp(0.0, 1.0) } else { 1.0 };
             ui.painter().rect_filled(bar, 0.0, fond().gamma_multiply(voile));
-            ui.interact(bar, egui::Id::unique("barre"), Sense::click());
+            let barre = ui.interact(bar, egui::Id::unique("barre"), Sense::click_and_drag());
+            if cfg!(windows) {
+                if barre.drag_started() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                if barre.double_clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxi));
+                }
+            }
             let inner = bar.shrink2(Vec2::new(MARGE - 8.0, 17.0));
             let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::left_to_right(Align::Center)));
             bar_ui.spacing_mut().item_spacing = Vec2::new(10.0, 0.0);
@@ -2991,6 +3117,9 @@ impl eframe::App for App {
             let mut row_rect = None;
             bar_ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
+                if cfg!(windows) {
+                    window_buttons(ui, maxi);
+                }
                 row_rect = self.friends_row(ui, time, dark);
                 let sw = (ui.available_width() - 8.0).clamp(140.0, 260.0);
                 let (r, _) = ui.allocate_exact_size(Vec2::new(sw, 42.0), Sense::hover());
@@ -3060,6 +3189,11 @@ impl eframe::App for App {
                 self.act(ctx, i, a);
             }
         });
+        if cfg!(windows) && !maxi {
+            if let Some((_, icon)) = ctx.input(|i| i.pointer.hover_pos().and_then(|p| edge_dir(p, i.viewport_rect()))) {
+                ctx.set_cursor_icon(icon);
+            }
+        }
 
         if dirty {
             save_state(&self.st);
@@ -3238,11 +3372,15 @@ mod tests {
 fn main() -> eframe::Result {
     let st = load_state();
     let [w, h] = st.win.unwrap_or([1100.0, 720.0]);
+    // Windows : 140 px de plus pour les boutons ─ ☐ ✕ de la barre du haut, sinon la recherche recouvre les onglets.
+    let min_w = if cfg!(windows) { 1000.0 } else { 860.0 };
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([w.clamp(860.0, 6000.0), h.clamp(420.0, 4000.0)])
-        .with_min_inner_size([860.0, 420.0])
+        .with_inner_size([w.clamp(min_w, 6000.0), h.clamp(420.0, 4000.0)])
+        .with_min_inner_size([min_w, 420.0])
         .with_maximized(st.maximized)
         .with_title("Lanceur")
+        // Windows : pas de barre de titre du système, les boutons sont dans la barre du haut de l'appli.
+        .with_decorations(!cfg!(windows))
         // Toujours transparente : le réglage « Effets visuels » s'applique sans redémarrer.
         .with_transparent(true);
     if let Ok(img) = image::load_from_memory(include_bytes!("../assets/icon256.png")) {

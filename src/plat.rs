@@ -526,18 +526,11 @@ pub fn backdrop(window: isize, on: bool) -> bool {
     #[cfg(windows)]
     {
         use std::ffi::c_void;
-        #[repr(C)]
-        struct Marges {
-            gauche: i32,
-            droite: i32,
-            haut: i32,
-            bas: i32,
-        }
         #[link(name = "dwmapi")]
         extern "system" {
             fn DwmSetWindowAttribute(h: isize, attr: u32, val: *const c_void, size: u32) -> i32;
-            fn DwmExtendFrameIntoClientArea(h: isize, m: *const Marges) -> i32;
         }
+
         const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
         const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
         const DWMSBT_NONE: i32 = 1;
@@ -546,12 +539,11 @@ pub fn backdrop(window: isize, on: bool) -> bool {
             return false;
         }
         let sombre: i32 = 1;
-        let n = if on { -1 } else { 0 };
-        let marges = Marges { gauche: n, droite: n, haut: n, bas: n };
         let kind = if on { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
         unsafe {
             DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &sombre as *const i32 as *const c_void, 4);
-            DwmExtendFrameIntoClientArea(window, &marges);
+            // Pas de DwmExtendFrameIntoClientArea : sans barre de titre, le cadre étendu ferait
+            // apparaître en transparence les boutons ─ ☐ ✕ de Windows ; le flou marche sans.
             // Échoue avant Windows 11 22H2 : la fenêtre reste transparente, sans flou.
             DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &kind as *const i32 as *const c_void, 4) >= 0 && on
         }

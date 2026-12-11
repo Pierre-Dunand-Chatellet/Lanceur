@@ -33,8 +33,9 @@ Les LISEZMOI du zip et de l'archive expliquent le reste. Page de présentation :
 - Clic droit : ouvrir le dossier, page du magasin, changer la pochette, masquer, désinstaller.
 - Clavier : taper pour chercher, flèches et Entrée pour lancer, Échap pour effacer, F5 pour rescanner.
 - Profil : heures totales, jeux les plus joués, derniers lancés.
-- Réglages : comportement au lancement d'un jeu, couleur, taille des pochettes, effets visuels (fond transparent et animations, un seul interrupteur pour tout couper), jeux ajoutés à la main, clé d'API, diagnostic.
+- Réglages : comportement au lancement d'un jeu, couleur (12 au choix, ou n'importe laquelle avec la roue), taille des pochettes, effets visuels (fond transparent et animations, un seul interrupteur pour tout couper), jeux ajoutés à la main, clé d'API, diagnostic.
 - Se réduit ou se ferme au lancement d'un jeu, au choix ; retient la taille de la fenêtre.
+- Sous Windows, pas de barre de titre du système : les boutons réduire, agrandir et fermer sont dans la barre du haut de l'appli, qu'on glisse pour déplacer la fenêtre (double-clic : agrandir).
 - Fond de fenêtre transparent : flouté sous Windows 11 (effet « Acrylique » du système, qui suit les « Effets de transparence » de Windows), simplement translucide sous Windows 10, macOS et Linux. Le grand bandeau se fond dans ce fond. Réglages > Transparence : un curseur, d'« opaque » à « transparent ». Réglages > Effets visuels > Désactivés : fond opaque et plus aucune animation.
 - Animations douces (0,1 à 0,26 s, ralenti en fin de mouvement) : la pilule blanche glisse d'un onglet à l'autre, les pochettes se soulèvent au survol, les images apparaissent en fondu, le grand bandeau se replie quand un filtre le cache, le panneau des amis et les messages glissent légèrement, l'icône Rescanner tourne si la recherche dure plus de 0,3 s. Rien n'est animé au clavier. Réglages > Animations : Douces par défaut, Réduites (fondus seulement, rien ne bouge), Aucune, ou « Comme le système » (Windows : Effets d'animation ; macOS : Réduire les animations ; Linux : réglage Animations de GNOME), suivi en direct si on le change pendant que l'appli est ouverte.
 
