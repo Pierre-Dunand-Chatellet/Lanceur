@@ -42,13 +42,13 @@ Write-Host "Session $([System.Diagnostics.Process]::GetCurrentProcess().SessionI
 Get-ChildItem (Split-Path $Exe) | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
 $decor = Start-Process pwsh -ArgumentList "-NoProfile", "-File", (Join-Path $PSScriptRoot "decor_windows.ps1") -PassThru
 Start-Sleep 4
-$journal = Join-Path $Sortie "lanceur.log"
-$p = Start-Process -FilePath $Exe -PassThru -RedirectStandardError $journal -RedirectStandardOutput (Join-Path $Sortie "lanceur-out.log")
+$journal = Join-Path $Sortie "vrac.log"
+$p = Start-Process -FilePath $Exe -PassThru -RedirectStandardError $journal -RedirectStandardOutput (Join-Path $Sortie "vrac-out.log")
 $h = [IntPtr]::Zero
 for ($i = 0; $i -lt 60 -and $h -eq [IntPtr]::Zero -and -not $p.HasExited; $i++) {
     Start-Sleep -Milliseconds 750
     $p.Refresh()
-    if ($p.MainWindowTitle -eq "Lanceur") { $h = $p.MainWindowHandle }
+    if ($p.MainWindowTitle -eq "Vrac") { $h = $p.MainWindowHandle }
 }
 Write-Host "Apres $([int]($i * 0.75)) s : fenetre=$h, en marche=$(-not $p.HasExited)"
 if ($p.HasExited) { Write-Host "L'APPLI S'EST ARRETEE (code $($p.ExitCode))"; Get-Content $journal; Ecran "windows-ecran.png"; exit 1 }

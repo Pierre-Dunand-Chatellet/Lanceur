@@ -8,13 +8,13 @@ H_INT = 680
 
 def fenetre():
     for w in Quartz.CGWindowListCopyWindowInfo(Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID) or []:
-        if str(w.get("kCGWindowOwnerName", "")).lower() == "lanceur" and w.get("kCGWindowLayer", 1) == 0:
+        if str(w.get("kCGWindowOwnerName", "")).lower() == "vrac" and w.get("kCGWindowLayer", 1) == 0:
             b = w["kCGWindowBounds"]
             return int(b["X"]), int(b["Y"]), int(b["Width"]), int(b["Height"])
     return None
 
 
-journal = open(os.path.join(sortie, "lanceur.log"), "w")
+journal = open(os.path.join(sortie, "vrac.log"), "w")
 app = subprocess.Popen([exe], stdout=journal, stderr=journal)
 f = None
 for _ in range(60):

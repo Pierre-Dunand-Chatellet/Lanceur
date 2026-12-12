@@ -1,4 +1,4 @@
-LANCEUR pour Mac - tous tes jeux Steam dans une seule fenêtre
+VRAC pour Mac - tous tes jeux Steam dans une seule fenêtre
 =============================================================
 
 C'est quoi ?
@@ -7,18 +7,18 @@ C'est quoi ?
   elle lit ses fichiers et lui demande de lancer le jeu.
 
 Pour l'utiliser
-  1. Dézippe, puis glisse Lanceur dans le dossier Applications (ou laisse-le où tu veux).
+  1. Dézippe, puis glisse Vrac dans le dossier Applications (ou laisse-le où tu veux).
   2. La première fois, macOS refuse d'ouvrir l'appli parce qu'elle n'est pas signée par
      Apple (un compte développeur coûte 99 $ par an). Deux façons de l'autoriser :
-       - clic droit sur Lanceur > Ouvrir > Ouvrir ;
-       - ou, dans le Terminal : xattr -dr com.apple.quarantine /Applications/Lanceur.app
+       - clic droit sur Vrac > Ouvrir > Ouvrir ;
+       - ou, dans le Terminal : xattr -dr com.apple.quarantine /Applications/Vrac.app
      Il suffit de le faire une fois.
   3. macOS 11 ou plus récent, Mac Apple Silicon ou Intel.
 
 Il faut
-  - Steam, lancé au moins une fois. Lanceur le cherche dans
-    ~/Library/Application Support/Steam. S'il est ailleurs, lance Lanceur depuis le
-    Terminal avec LANCEUR_STEAM=/ton/dossier/steam.
+  - Steam, lancé au moins une fois. Vrac le cherche dans
+    ~/Library/Application Support/Steam. S'il est ailleurs, lance Vrac depuis le
+    Terminal avec VRAC_STEAM=/ton/dossier/steam.
 
 Ce qu'il lit et ce qu'il envoie
   - Il lit les fichiers locaux de Steam (liste des jeux, temps de jeu, pseudo, avatar,
@@ -26,17 +26,17 @@ Ce qu'il lit et ce qu'il envoie
   - Accès réseau : le téléchargement des images (pochettes, grandes images, logos et
     avatars des amis, serveurs d'images de Steam) ; avec une clé d'API Steam facultative,
     une demande par minute à api.steampowered.com pour le statut des amis. Images
-    gardées ensuite dans ~/Library/Caches/Lanceur/covers.
+    gardées ensuite dans ~/Library/Caches/Vrac/covers.
   - Tes réglages (favoris, jeux masqués, taille de fenêtre) sont dans
-    ~/Library/Application Support/Lanceur/state.json. La clé d'API, si tu en mets une, est gardée dans
+    ~/Library/Application Support/Vrac/state.json. La clé d'API, si tu en mets une, est gardée dans
     le trousseau de macOS, pas dans ce fichier.
-  - Pour tout enlever : supprime Lanceur.app et ces deux dossiers « Lanceur ».
+  - Pour tout enlever : supprime Vrac.app et ces deux dossiers « Vrac ».
 
 Ce qui marche, et ce qui est incertain sur Mac
   - Fond transparent (Réglages > Transparence) et animations douces (Réglages > Effets visuels > Désactivés pour tout couper).
   - Onglets Steam / Autres / Tout, Profil, Réglages, amis Steam, installés et à installer, temps de jeu,
     tri, recherche au clavier, clic droit, favoris, jeux masqués : comme sous Windows.
-  - Epic Games : Lanceur cherche les données du lanceur Epic dans les dossiers où elles
+  - Epic Games : Vrac cherche les données du lanceur Epic dans les dossiers où elles
     se trouvent d'après ce que j'ai pu lire, mais je n'ai pas pu le vérifier sur un Mac.
     Si l'onglet Epic n'apparaît pas alors que tu as des jeux Epic, dis-le moi.
   - Roblox et Minecraft sont trouvés tout seuls s'ils sont dans Applications.
@@ -48,7 +48,7 @@ Astuces
 
 Ça ne marche pas ?
   Ouvre les Réglages (roue en bas à gauche), section Diagnostic : elle dit ce que l'appli a trouvé (Steam,
-  compte). Dis-le sur https://github.com/Pierre-Dunand-Chatellet/Lanceur/issues
+  compte). Dis-le sur https://github.com/Pierre-Dunand-Chatellet/Vrac/issues
 
 Limites
   Cette version Mac a été compilée sur un Mac virtuel de GitHub. Je ne l'ai pas essayée

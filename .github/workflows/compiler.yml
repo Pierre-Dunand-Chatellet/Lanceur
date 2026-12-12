@@ -28,9 +28,9 @@ jobs:
           $racine = Join-Path $env:RUNNER_TEMP "Steam"
           New-Item -ItemType Directory -Force $racine | Out-Null
           python -m pip install --quiet pillow
-          python ci/faux_steam.py $racine (Join-Path $env:LOCALAPPDATA "Lanceur\covers")
+          python ci/faux_steam.py $racine (Join-Path $env:LOCALAPPDATA "Vrac\covers")
           reg add "HKCU\Software\Valve\Steam" /v SteamPath /t REG_SZ /d $racine /f
-          $conf = Join-Path $env:APPDATA "Lanceur"
+          $conf = Join-Path $env:APPDATA "Vrac"
           New-Item -ItemType Directory -Force $conf | Out-Null
           '{"page":0,"tab":3,"win":[1000,680],"custom":[["Bloc-notes","C:\\Windows\\notepad.exe"]]}' | Set-Content -Encoding utf8NoBOM (Join-Path $conf "state.json")
           gh release download --repo pal1000/mesa-dist-win --pattern "mesa3d-*-release-msvc.7z" --dir $env:RUNNER_TEMP
@@ -39,7 +39,7 @@ jobs:
           7z x $archive.FullName "-o$env:RUNNER_TEMP\mesa" | Out-Null
           $app = Join-Path $env:RUNNER_TEMP "app"
           New-Item -ItemType Directory -Force $app | Out-Null
-          Copy-Item target\release\lanceur.exe $app
+          Copy-Item target\release\vrac.exe $app
           foreach ($d in "opengl32.dll", "libgallium_wgl.dll", "libglapi.dll") {
             $f = Join-Path $env:RUNNER_TEMP "mesa\x64\$d"
             if (Test-Path $f) { Copy-Item $f $app }
@@ -56,24 +56,24 @@ jobs:
           [W.Spi0]::Ecrire(0x1043, 0, [IntPtr]1, 2) | Out-Null
           $sortie = Join-Path $env:GITHUB_WORKSPACE "captures"
           New-Item -ItemType Directory -Force $sortie | Out-Null
-          ./ci/capture_windows.ps1 -Exe (Join-Path $app "lanceur.exe") -Sortie $sortie
+          ./ci/capture_windows.ps1 -Exe (Join-Path $app "vrac.exe") -Sortie $sortie
       - name: Une clé gardée dans state.json passe dans le Gestionnaire d'identification
         shell: pwsh
         env:
           GALLIUM_DRIVER: llvmpipe
         run: |
-          $conf = Join-Path $env:APPDATA "Lanceur\state.json"
+          $conf = Join-Path $env:APPDATA "Vrac\state.json"
           $s = Get-Content $conf -Raw | ConvertFrom-Json
           $s | Add-Member -Force -NotePropertyName api_key -NotePropertyValue "0123456789abcdef0123456789abcdef"
           $s | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM $conf
-          $p = Start-Process (Join-Path $env:RUNNER_TEMP "app\lanceur.exe") -PassThru
+          $p = Start-Process (Join-Path $env:RUNNER_TEMP "app\vrac.exe") -PassThru
           Start-Sleep 12
           Stop-Process -Id $p.Id
           if ((Get-Content $conf -Raw) -match "api_key") { Write-Host "LA CLE EST RESTEE DANS state.json"; exit 1 }
-          $liste = cmdkey /list:Lanceur/steam-api-key | Out-String
+          $liste = cmdkey /list:Vrac/steam-api-key | Out-String
           Write-Host $liste
-          if ($liste -notmatch "Lanceur/steam-api-key") { Write-Host "CLE ABSENTE DU GESTIONNAIRE"; exit 1 }
-          cmdkey /delete:Lanceur/steam-api-key
+          if ($liste -notmatch "Vrac/steam-api-key") { Write-Host "CLE ABSENTE DU GESTIONNAIRE"; exit 1 }
+          cmdkey /delete:Vrac/steam-api-key
       - name: Animations coupées dans Windows, l'appli suit
         shell: pwsh
         env:
@@ -85,12 +85,12 @@ jobs:
           "@
           $v = 0; [W.Spi]::Lire(0x1042, 0, [ref]$v, 0) | Out-Null
           Write-Host "Effets d'animation de Windows au départ : $v (coupés par le script une fois l'appli ouverte)"
-          $conf = Join-Path $env:APPDATA "Lanceur\state.json"
+          $conf = Join-Path $env:APPDATA "Vrac\state.json"
           $s = Get-Content $conf -Raw | ConvertFrom-Json
           $s | Add-Member -Force -NotePropertyName page -NotePropertyValue 2
           $s | Add-Member -Force -NotePropertyName animations -NotePropertyValue $null
           $s | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8NoBOM $conf
-          ./ci/capture_windows.ps1 -Exe (Join-Path $env:RUNNER_TEMP "app\lanceur.exe") -Sortie (Join-Path $env:GITHUB_WORKSPACE "captures") -Seule "windows-reglages-sans-animations.png" -CouperAnimations
+          ./ci/capture_windows.ps1 -Exe (Join-Path $env:RUNNER_TEMP "app\vrac.exe") -Sortie (Join-Path $env:GITHUB_WORKSPACE "captures") -Seule "windows-reglages-sans-animations.png" -CouperAnimations
           $v = 1; [W.Spi]::Lire(0x1042, 0, [ref]$v, 0) | Out-Null
           Write-Host "Effets d'animation de Windows après : $v"
           [W.Spi]::Ecrire(0x1043, 0, [IntPtr]1, 2) | Out-Null
@@ -116,32 +116,32 @@ jobs:
           mkdir -p "$HOME/.local/share/Steam"
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
-          "$RUNNER_TEMP/venv/bin/python" ci/faux_steam.py "$HOME/.local/share/Steam" "$HOME/.cache/Lanceur/covers"
+          "$RUNNER_TEMP/venv/bin/python" ci/faux_steam.py "$HOME/.local/share/Steam" "$HOME/.cache/Vrac/covers"
           export LIBGL_ALWAYS_SOFTWARE=1
           xvfb-run -a -s "-screen 0 1280x800x24" sh ci/capture_linux.sh linux
-          cat "$RUNNER_TEMP/lanceur.log" || true
-          ls -la "$HOME/.config/Lanceur" "$HOME/.cache/Lanceur" || true
-          cp "$RUNNER_TEMP/lanceur.log" .
+          cat "$RUNNER_TEMP/vrac.log" || true
+          ls -la "$HOME/.config/Vrac" "$HOME/.cache/Vrac" || true
+          cp "$RUNNER_TEMP/vrac.log" .
       - name: Paquet
         run: |
           mkdir paquet
-          cp target/release/lanceur paquet/Lanceur
-          cp ci/installer.sh ci/lanceur.desktop paquet/
-          cp assets/icon256.png paquet/lanceur.png
+          cp target/release/vrac paquet/Vrac
+          cp ci/installer.sh ci/vrac.desktop paquet/
+          cp assets/icon256.png paquet/vrac.png
           cp LISEZMOI-linux.txt paquet/LISEZMOI.txt
-          chmod +x paquet/Lanceur paquet/installer.sh
-          tar -C paquet -czf Lanceur-linux-x86_64.tar.gz Lanceur installer.sh lanceur.desktop lanceur.png LISEZMOI.txt
-          ls -la Lanceur-linux-x86_64.tar.gz
+          chmod +x paquet/Vrac paquet/installer.sh
+          tar -C paquet -czf Vrac-linux-x86_64.tar.gz Vrac installer.sh vrac.desktop vrac.png LISEZMOI.txt
+          ls -la Vrac-linux-x86_64.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: linux
           path: |
-            Lanceur-linux-x86_64.tar.gz
+            Vrac-linux-x86_64.tar.gz
             linux-steam.png
             linux-amis.png
             linux-profil.png
             linux-recherche.png
-            lanceur.log
+            vrac.log
 
   macos:
     runs-on: macos-latest
@@ -154,9 +154,9 @@ jobs:
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           cargo build --release --target aarch64-apple-darwin
           cargo build --release --target x86_64-apple-darwin
-          mkdir -p Lanceur.app/Contents/MacOS Lanceur.app/Contents/Resources
-          lipo -create -output Lanceur.app/Contents/MacOS/lanceur target/aarch64-apple-darwin/release/lanceur target/x86_64-apple-darwin/release/lanceur
-          lipo -info Lanceur.app/Contents/MacOS/lanceur
+          mkdir -p Vrac.app/Contents/MacOS Vrac.app/Contents/Resources
+          lipo -create -output Vrac.app/Contents/MacOS/vrac target/aarch64-apple-darwin/release/vrac target/x86_64-apple-darwin/release/vrac
+          lipo -info Vrac.app/Contents/MacOS/vrac
       - name: Faire l'application (.app) avec son icône
         run: |
           VERSION=$(grep -m1 '^version' Cargo.toml | sed 's/.*"\(.*\)"/\1/')
@@ -165,17 +165,17 @@ jobs:
           cp icone.iconset/icon_32x32.png icone.iconset/icon_16x16@2x.png
           cp icone.iconset/icon_64x64.png icone.iconset/icon_32x32@2x.png
           cp icone.iconset/icon_256x256.png icone.iconset/icon_128x128@2x.png
-          iconutil -c icns icone.iconset -o Lanceur.app/Contents/Resources/Lanceur.icns
-          cat > Lanceur.app/Contents/Info.plist <<EOF
+          iconutil -c icns icone.iconset -o Vrac.app/Contents/Resources/Vrac.icns
+          cat > Vrac.app/Contents/Info.plist <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
-            <key>CFBundleName</key><string>Lanceur</string>
-            <key>CFBundleDisplayName</key><string>Lanceur</string>
-            <key>CFBundleIdentifier</key><string>fr.dunandchatellet.lanceur</string>
-            <key>CFBundleExecutable</key><string>lanceur</string>
-            <key>CFBundleIconFile</key><string>Lanceur</string>
+            <key>CFBundleName</key><string>Vrac</string>
+            <key>CFBundleDisplayName</key><string>Vrac</string>
+            <key>CFBundleIdentifier</key><string>fr.dunandchatellet.vrac</string>
+            <key>CFBundleExecutable</key><string>vrac</string>
+            <key>CFBundleIconFile</key><string>Vrac</string>
             <key>CFBundlePackageType</key><string>APPL</string>
             <key>CFBundleShortVersionString</key><string>$VERSION</string>
             <key>CFBundleVersion</key><string>$VERSION</string>
@@ -185,27 +185,27 @@ jobs:
           </dict>
           </plist>
           EOF
-          codesign --force --deep -s - Lanceur.app
-          codesign -dv Lanceur.app 2>&1 | head -5
+          codesign --force --deep -s - Vrac.app
+          codesign -dv Vrac.app 2>&1 | head -5
       - name: Ouvrir l'appli avec un faux Steam
         run: |
           export HOME="$RUNNER_TEMP/maison"
           mkdir -p "$HOME/Library/Application Support/Steam"
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow
-          "$RUNNER_TEMP/venv/bin/python" ci/faux_steam.py "$HOME/Library/Application Support/Steam" "$HOME/Library/Caches/Lanceur/covers"
+          "$RUNNER_TEMP/venv/bin/python" ci/faux_steam.py "$HOME/Library/Application Support/Steam" "$HOME/Library/Caches/Vrac/covers"
           sh ci/capture_macos.sh macos-steam.png
-          mkdir -p "$HOME/Library/Application Support/Lanceur"
-          echo '{"page":1}' > "$HOME/Library/Application Support/Lanceur/state.json"
+          mkdir -p "$HOME/Library/Application Support/Vrac"
+          echo '{"page":1}' > "$HOME/Library/Application Support/Vrac/state.json"
           sh ci/capture_macos.sh macos-profil.png
-          cat "$RUNNER_TEMP/lanceur.log" || true
-          ls -la "$HOME/Library/Application Support/Lanceur" "$HOME/Library/Caches/Lanceur" || true
-          cp "$RUNNER_TEMP/lanceur.log" . || true
+          cat "$RUNNER_TEMP/vrac.log" || true
+          ls -la "$HOME/Library/Application Support/Vrac" "$HOME/Library/Caches/Vrac" || true
+          cp "$RUNNER_TEMP/vrac.log" . || true
       - name: Visite filmée (essai)
         continue-on-error: true
         run: |
           export HOME="$RUNNER_TEMP/maison"
-          echo '{"page":0,"tab":3,"win":[1000,680],"custom":[["Calculette","/System/Applications/Calculator.app"]]}' > "$HOME/Library/Application Support/Lanceur/state.json"
+          echo '{"page":0,"tab":3,"win":[1000,680],"custom":[["Calculette","/System/Applications/Calculator.app"]]}' > "$HOME/Library/Application Support/Vrac/state.json"
           # Le Mac de GitHub a « Réduire les animations » : on le coupe le temps de la visite,
           # pour filmer le mode Douces (l'appli suit le réglage du système).
           avant=$(defaults read com.apple.universalaccess reduceMotion 2>/dev/null || echo absent)
@@ -214,21 +214,21 @@ jobs:
           "$RUNNER_TEMP/venv/bin/pip" install --quiet pyobjc-framework-Quartz
           "$RUNNER_TEMP/venv/bin/python" ci/decor_macos.py "$RUNNER_TEMP/derriere.png"
           open -a Preview "$RUNNER_TEMP/derriere.png" && sleep 4 || true
-          "$RUNNER_TEMP/venv/bin/python" ci/visite_macos.py Lanceur.app/Contents/MacOS/lanceur captures
+          "$RUNNER_TEMP/venv/bin/python" ci/visite_macos.py Vrac.app/Contents/MacOS/vrac captures
           [ "$avant" = 1 ] && defaults write com.apple.universalaccess reduceMotion -bool true || true
           ls -la captures
       - name: Paquet
         run: |
           cp LISEZMOI-macos.txt LISEZMOI.txt
-          ditto -c -k --keepParent Lanceur.app Lanceur-macos.zip
-          zip -q -j Lanceur-macos.zip LISEZMOI.txt
-          ls -la Lanceur-macos.zip
+          ditto -c -k --keepParent Vrac.app Vrac-macos.zip
+          zip -q -j Vrac-macos.zip LISEZMOI.txt
+          ls -la Vrac-macos.zip
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: macos
           path: |
-            Lanceur-macos.zip
+            Vrac-macos.zip
             macos-steam.png
             macos-profil.png
-            lanceur.log
+            vrac.log
             captures/

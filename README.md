@@ -1,8 +1,10 @@
-# Lanceur
+# Vrac
 
 Une seule fenêtre, légère, pour lancer ses jeux **Steam** (et, sous Windows, **Epic Games, Roblox et Minecraft**), plus ce qu'on ajoute à la main. Pour **Windows, Linux et macOS**.
 
-Lanceur ne remplace pas Steam ni Epic : il lit leurs fichiers locaux pour dresser la liste, puis leur demande de lancer le jeu, comme le ferait un raccourci.
+*Vrac s'appelait « Lanceur » jusqu'à la version 0.10. Il reprend tout seul les réglages, les pochettes et la clé de l'ancienne version.*
+
+Vrac ne remplace pas Steam ni Epic : il lit leurs fichiers locaux pour dresser la liste, puis leur demande de lancer le jeu, comme le ferait un raccourci.
 
 ![Le dernier jeu lancé en grand avec son image Steam, les onglets en pilules, les avatars des amis, puis les jeux installés triés par temps de jeu (bibliothèque de démonstration)](docs/jeux.jpg)
 
@@ -10,17 +12,17 @@ Lanceur ne remplace pas Steam ni Epic : il lit leurs fichiers locaux pour dresse
 
 | Système | Fichier | Taille |
 |---|---|---|
-| Windows 10 / 11 | [Lanceur-windows.zip](https://github.com/Pierre-Dunand-Chatellet/Lanceur/releases/latest/download/Lanceur-windows.zip) | 3 Mo |
-| Linux (x86_64) | [Lanceur-linux-x86_64.tar.gz](https://github.com/Pierre-Dunand-Chatellet/Lanceur/releases/latest/download/Lanceur-linux-x86_64.tar.gz) | 5 Mo |
-| macOS 11 ou plus (Apple Silicon et Intel) | [Lanceur-macos.zip](https://github.com/Pierre-Dunand-Chatellet/Lanceur/releases/latest/download/Lanceur-macos.zip) | 9 Mo |
+| Windows 10 / 11 | [Vrac-windows.zip](https://github.com/Pierre-Dunand-Chatellet/Vrac/releases/latest/download/Vrac-windows.zip) | 3 Mo |
+| Linux (x86_64) | [Vrac-linux-x86_64.tar.gz](https://github.com/Pierre-Dunand-Chatellet/Vrac/releases/latest/download/Vrac-linux-x86_64.tar.gz) | 5 Mo |
+| macOS 11 ou plus (Apple Silicon et Intel) | [Vrac-macos.zip](https://github.com/Pierre-Dunand-Chatellet/Vrac/releases/latest/download/Vrac-macos.zip) | 9 Mo |
 
 Rien à installer : on extrait et on lance. Il faut Steam sur l'ordinateur, lancé au moins une fois.
 
 - **Windows** : l'exécutable n'est pas signé, Windows peut afficher « Windows a protégé votre ordinateur » : « Informations complémentaires », puis « Exécuter quand même ».
-- **Linux** : `./Lanceur`, ou `./installer.sh` pour l'ajouter au menu des applications (pour ton compte seulement). `zenity` ou `kdialog` pour « Changer la pochette » et « Ajouter un jeu ».
-- **macOS** : l'application n'est pas signée par Apple : clic droit sur Lanceur, « Ouvrir », puis « Ouvrir » (une seule fois).
+- **Linux** : `./Vrac`, ou `./installer.sh` pour l'ajouter au menu des applications (pour ton compte seulement). `zenity` ou `kdialog` pour « Changer la pochette » et « Ajouter un jeu ».
+- **macOS** : l'application n'est pas signée par Apple : clic droit sur Vrac, « Ouvrir », puis « Ouvrir » (une seule fois).
 
-Les LISEZMOI du zip et de l'archive expliquent le reste. Page de présentation : <https://dunandchatellet.fr/lanceur/>
+Les LISEZMOI du zip et de l'archive expliquent le reste. Page de présentation : <https://dunandchatellet.fr/vrac/>
 
 ## Ce qu'il fait
 
@@ -56,11 +58,11 @@ Les LISEZMOI du zip et de l'archive expliquent le reste. Page de présentation :
 
 - **Rust** avec [eframe / egui](https://github.com/emilk/egui) (OpenGL). Un seul fichier source, `src/main.rs`. Police : Schibsted Grotesk (licence SIL OFL, dans `assets/fonts`). L'exécutable pèse 7 Mo et ne dépend que de Windows.
 - **Steam** : la liste complète vient du cache local (`appcache/appinfo.vdf` et `packageinfo.vdf`), les jeux installés des manifestes `appmanifest_*.acf`, le temps de jeu de `userdata/<compte>/config/localconfig.vdf`. Le compte est celui marqué `MostRecent` dans `config/loginusers.vdf`. Aucun compte à saisir. Aucune clé d'API nécessaire : la clé ne sert qu'au statut des amis, si on le veut.
-- **Amis Steam** : bloc `"friends"` de `localconfig.vdf` (nom et avatar de chaque personne), sans le compte en cours. Steam y garde aussi des gens croisés récemment : sans clé, la liste peut en contenir. Avatars téléchargés depuis `avatars.steamstatic.com` et mis en cache comme les pochettes. Avec une clé d'API Web Steam saisie dans les Réglages : la vraie liste d'amis, et qui est en ligne ou en jeu, via `api.steampowered.com` une fois par minute. La clé est gardée dans le Gestionnaire d'identification de Windows (« Lanceur/steam-api-key »), le trousseau de macOS ou, sous Linux, le trousseau du bureau via `secret-tool` ; si aucun n'est disponible, en clair dans `state.json` (les Réglages le disent). Une clé déjà présente dans `state.json` y est déplacée au premier lancement. Un clic sur un ami ouvre `steam://friends/message/<id>`.
+- **Amis Steam** : bloc `"friends"` de `localconfig.vdf` (nom et avatar de chaque personne), sans le compte en cours. Steam y garde aussi des gens croisés récemment : sans clé, la liste peut en contenir. Avatars téléchargés depuis `avatars.steamstatic.com` et mis en cache comme les pochettes. Avec une clé d'API Web Steam saisie dans les Réglages : la vraie liste d'amis, et qui est en ligne ou en jeu, via `api.steampowered.com` une fois par minute. La clé est gardée dans le Gestionnaire d'identification de Windows (« Vrac/steam-api-key »), le trousseau de macOS ou, sous Linux, le trousseau du bureau via `secret-tool` ; si aucun n'est disponible, en clair dans `state.json` (les Réglages le disent). Une clé déjà présente dans `state.json` y est déplacée au premier lancement. Un clic sur un ami ouvre `steam://friends/message/<id>`.
 - **Epic** : manifestes et cache du catalogue du lanceur Epic (`%ProgramData%\Epic\EpicGamesLauncher\Data`). La liste « à installer » vient de ce cache : elle peut contenir des jeux qu'on ne possède pas. Epic ne garde pas le temps de jeu sur le PC. Le même cache donne la pochette, l'image large et le logo (`DieselGameBoxTall`, `DieselStoreFrontWide`, `DieselGameBoxLogo`).
-- **Pochettes et grande image** : cache de Steam (`appcache/librarycache/<appid>/`, dont `library_hero.jpg` et `logo.png`), puis serveurs d'images de Steam et d'Epic (`curl.exe`), puis le dossier du jeu ; gardées dans `%LOCALAPPDATA%\Lanceur\covers`. Pour Epic, la grande image et le logo viennent du catalogue Epic ; s'ils manquent, et pour les jeux ajoutés à la main, la grande image est la pochette floutée, avec le nom du jeu écrit en grand.
-- **Réglages** : `%APPDATA%\Lanceur\state.json`.
-- Variable d'environnement `LANCEUR_STEAM` pour imposer le dossier de Steam (installation hors norme, essais), et `LANCEUR_API` pour remplacer l'adresse de l'API Steam (essais).
+- **Pochettes et grande image** : cache de Steam (`appcache/librarycache/<appid>/`, dont `library_hero.jpg` et `logo.png`), puis serveurs d'images de Steam et d'Epic (`curl.exe`), puis le dossier du jeu ; gardées dans `%LOCALAPPDATA%\Vrac\covers`. Pour Epic, la grande image et le logo viennent du catalogue Epic ; s'ils manquent, et pour les jeux ajoutés à la main, la grande image est la pochette floutée, avec le nom du jeu écrit en grand.
+- **Réglages** : `%APPDATA%\Vrac\state.json`.
+- Variable d'environnement `VRAC_STEAM` pour imposer le dossier de Steam (installation hors norme, essais), et `VRAC_API` pour remplacer l'adresse de l'API Steam (essais).
 
 ## Compiler
 

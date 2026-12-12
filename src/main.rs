@@ -338,7 +338,7 @@ fn backslashes(p: &Path) -> PathBuf {
 }
 
 fn steam_root() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("LANCEUR_STEAM") {
+    if let Some(p) = std::env::var_os("VRAC_STEAM").or_else(|| std::env::var_os("LANCEUR_STEAM")) {
         return Some(PathBuf::from(p)).filter(|p| p.exists());
     }
     plat::steam_default()
@@ -636,7 +636,7 @@ fn parse_summaries(t: &str) -> Vec<Friend> {
 }
 
 fn api_friends(key: &str, me: u64) -> Result<Vec<Friend>, String> {
-    let base = std::env::var("LANCEUR_API").unwrap_or_else(|_| "https://api.steampowered.com".into()) + "/ISteamUser";
+    let base = std::env::var("VRAC_API").unwrap_or_else(|_| "https://api.steampowered.com".into()) + "/ISteamUser";
     let ids = parse_friend_list(&curl_get(&format!("{base}/GetFriendList/v1/?key={key}&steamid={me}&relationship=friend"))?);
     let mut out = vec![];
     for chunk in ids.chunks(100) {
@@ -2321,7 +2321,7 @@ impl App {
             ui.vertical(|ui| {
                 ui.add_space(6.0);
                 ui.label(RichText::new(if self.persona.is_empty() { "Mon profil" } else { &self.persona }).font(FontId::new(28.0, titre())).color(Color32::WHITE));
-                ui.label(RichText::new(format!("{} jeux dans le lanceur, {played} déjà lancés sur Steam", self.games.len())).color(gray));
+                ui.label(RichText::new(format!("{} jeux dans Vrac, {played} déjà lancés sur Steam", self.games.len())).color(gray));
             });
         });
         ui.add_space(18.0);
@@ -2611,7 +2611,7 @@ impl App {
         ui.label(RichText::new("Epic : la liste « à installer » vient du cache du lanceur Epic, pas de ta vraie bibliothèque : elle peut contenir des jeux que tu n'as pas.").color(gray));
         ui.add_space(10.0);
         ui.label(RichText::new("Clavier : flèches pour choisir, Entrée pour lancer, tape du texte pour chercher, Échap pour effacer, F5 pour rescanner.").color(gray));
-        ui.label(RichText::new(format!("Lanceur v{} ({})", env!("CARGO_PKG_VERSION"), plat::OS)).color(gray));
+        ui.label(RichText::new(format!("Vrac v{} ({})", env!("CARGO_PKG_VERSION"), plat::OS)).color(gray));
         ui.add_space(24.0);
     }
 }
@@ -3370,6 +3370,7 @@ mod tests {
 }
 
 fn main() -> eframe::Result {
+    plat::reprend_lanceur();
     let st = load_state();
     let [w, h] = st.win.unwrap_or([1100.0, 720.0]);
     // Windows : 140 px de plus pour les boutons ─ ☐ ✕ de la barre du haut, sinon la recherche recouvre les onglets.
@@ -3378,7 +3379,7 @@ fn main() -> eframe::Result {
         .with_inner_size([w.clamp(min_w, 6000.0), h.clamp(420.0, 4000.0)])
         .with_min_inner_size([min_w, 420.0])
         .with_maximized(st.maximized)
-        .with_title("Lanceur")
+        .with_title("Vrac")
         // Windows : pas de barre de titre du système, les boutons sont dans la barre du haut de l'appli.
         .with_decorations(!cfg!(windows))
         // Toujours transparente : le réglage « Effets visuels » s'applique sans redémarrer.
@@ -3391,5 +3392,5 @@ fn main() -> eframe::Result {
     let opts = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Wgpu, ..Default::default() };
     #[cfg(not(target_os = "macos"))]
     let opts = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("Lanceur", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("Vrac", opts, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }

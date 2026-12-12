@@ -1,11 +1,11 @@
 #!/bin/sh
 openbox > /dev/null 2>&1 &
 sleep 2
-./target/release/lanceur > "$RUNNER_TEMP/lanceur.log" 2>&1 &
+./target/release/vrac > "$RUNNER_TEMP/vrac.log" 2>&1 &
 pid=$!
 sleep 10
-if kill -0 $pid 2>/dev/null; then echo "L appli tourne toujours apres 10 s"; else echo "L APPLI S EST ARRETEE"; cat "$RUNNER_TEMP/lanceur.log"; exit 1; fi
-fen=$(xdotool search --name Lanceur | head -1)
+if kill -0 $pid 2>/dev/null; then echo "L appli tourne toujours apres 10 s"; else echo "L APPLI S EST ARRETEE"; cat "$RUNNER_TEMP/vrac.log"; exit 1; fi
+fen=$(xdotool search --name Vrac | head -1)
 eval "$(xdotool getwindowgeometry --shell "$fen")"
 import -window root "$1-steam.png"
 xdotool mousemove --window "$fen" $((WIDTH - 110)) 38 click 1; sleep 2

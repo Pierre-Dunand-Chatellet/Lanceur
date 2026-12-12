@@ -1,4 +1,4 @@
-LANCEUR - un seul endroit pour lancer tes jeux Steam, Epic, Roblox, Minecraft
+VRAC - un seul endroit pour lancer tes jeux Steam, Epic, Roblox, Minecraft
 =============================================================================
 
 C'est quoi ?
@@ -8,7 +8,7 @@ C'est quoi ?
   lancer le jeu (ils s'ouvrent tout seuls si besoin).
 
 Pour l'utiliser
-  1. Dézippe le dossier où tu veux, puis double-clique sur Lanceur.exe.
+  1. Dézippe le dossier où tu veux, puis double-clique sur Vrac.exe.
   2. Windows peut afficher « Windows a protégé votre ordinateur » : l'appli n'est pas
      signée (un certificat coûte cher). Clique sur « Informations complémentaires »
      puis « Exécuter quand même ». Ton antivirus peut aussi la signaler à tort : elle
@@ -21,12 +21,12 @@ Ce qu'elle lit et ce qu'elle envoie
     pseudo, avatar, amis). Ces fichiers ne sont envoyés nulle part.
   - Accès réseau : le téléchargement des images (pochettes, grandes images, logos et
     avatars des amis, depuis les serveurs d'images de Steam et d'Epic), gardées ensuite
-    dans %LOCALAPPDATA%\Lanceur\covers. Si tu ajoutes une clé d'API Steam : une demande
+    dans %LOCALAPPDATA%\Vrac\covers. Si tu ajoutes une clé d'API Steam : une demande
     par minute à api.steampowered.com pour le statut des amis.
   - Tes réglages (favoris, jeux masqués, taille de fenêtre) sont dans
-    %APPDATA%\Lanceur\state.json. La clé d'API, si tu en mets une, est gardée dans le
-    Gestionnaire d'identification de Windows (« Lanceur/steam-api-key »), pas dans ce fichier.
-  - Pour tout enlever : supprime Lanceur.exe et ces deux dossiers « Lanceur ».
+    %APPDATA%\Vrac\state.json. La clé d'API, si tu en mets une, est gardée dans le
+    Gestionnaire d'identification de Windows (« Vrac/steam-api-key »), pas dans ce fichier.
+  - Pour tout enlever : supprime Vrac.exe et ces deux dossiers « Vrac ».
 
 Les onglets
   À gauche : Jeux, Profil, Rescanner, Réglages. En haut : Steam / Epic / Autres / Tout.
@@ -54,6 +54,6 @@ Astuces
 Ça ne marche pas ?
   Ouvre les Réglages (roue en bas à gauche), section Diagnostic : elle dit ce que l'appli a trouvé (Steam,
   compte, Epic). Si ton Steam est dans un dossier inhabituel, lance l'appli avec la
-  variable d'environnement LANCEUR_STEAM=le\dossier\de\Steam.
+  variable d'environnement VRAC_STEAM=le\dossier\de\Steam.
   Si « bibliothèque illisible » s'affiche : Steam a changé le format de son cache ;
-  seuls les jeux installés sont listés, il faut une mise à jour de Lanceur.
+  seuls les jeux installés sont listés, il faut une mise à jour de Vrac.

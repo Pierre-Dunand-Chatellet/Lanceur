@@ -1,6 +1,6 @@
 [package]
-name = "lanceur"
-version = "0.10.0"
+name = "vrac"
+version = "0.11.0"
 edition = "2021"
 
 [dependencies]

@@ -1,4 +1,4 @@
-LANCEUR pour Linux - tous tes jeux Steam dans une seule fenêtre
+VRAC pour Linux - tous tes jeux Steam dans une seule fenêtre
 ==============================================================
 
 C'est quoi ?
@@ -8,15 +8,15 @@ C'est quoi ?
 
 Pour l'utiliser
   1. Extrais l'archive où tu veux.
-  2. Lance le fichier « Lanceur » (double-clic, ou ./Lanceur dans un terminal).
-     Si rien ne se passe : chmod +x Lanceur
+  2. Lance le fichier « Vrac » (double-clic, ou ./Vrac dans un terminal).
+     Si rien ne se passe : chmod +x Vrac
   3. Pour l'avoir dans le menu des applications : ./installer.sh
      (pour ton compte seulement, sans droits administrateur).
 
 Il faut
-  - Steam, lancé au moins une fois. Lanceur le cherche dans ~/.steam/steam,
+  - Steam, lancé au moins une fois. Vrac le cherche dans ~/.steam/steam,
     ~/.local/share/Steam, la version Flatpak et la version Snap. Si le tien est
-    ailleurs : LANCEUR_STEAM=/ton/dossier/steam ./Lanceur
+    ailleurs : VRAC_STEAM=/ton/dossier/steam ./Vrac
   - Un environnement graphique (X11 ou Wayland) avec OpenGL : presque tous les bureaux.
   - curl pour télécharger les pochettes (presque toujours déjà là).
   - zenity ou kdialog, seulement pour « Changer la pochette » et « Ajouter un jeu »
@@ -28,13 +28,13 @@ Ce qu'il lit et ce qu'il envoie
   - Accès réseau : le téléchargement des images (pochettes, grandes images, logos et
     avatars des amis, serveurs d'images de Steam) ; avec une clé d'API Steam facultative,
     une demande par minute à api.steampowered.com pour le statut des amis. Images
-    gardées ensuite dans ~/.cache/Lanceur/covers.
+    gardées ensuite dans ~/.cache/Vrac/covers.
   - Tes réglages (favoris, jeux masqués, taille de fenêtre) sont dans
-    ~/.config/Lanceur/state.json. La clé d'API, si tu en mets une, est gardée dans
+    ~/.config/Vrac/state.json. La clé d'API, si tu en mets une, est gardée dans
     le trousseau du bureau (secret-tool), s'il est installé, sinon dans ce fichier.
-  - Pour tout enlever : supprime le programme et ces deux dossiers « Lanceur »
-    (et, si tu as utilisé installer.sh, ~/.local/bin/lanceur, l'entrée lanceur.desktop
-    et l'icône lanceur.png).
+  - Pour tout enlever : supprime le programme et ces deux dossiers « Vrac »
+    (et, si tu as utilisé installer.sh, ~/.local/bin/vrac, l'entrée vrac.desktop
+    et l'icône vrac.png).
 
 Ce qui marche, et ce qui manque sous Linux
   - Fond transparent (Réglages > Transparence) et animations douces (Réglages > Effets visuels > Désactivés pour tout couper).
@@ -51,8 +51,8 @@ Astuces
 Ça ne marche pas ?
   Ouvre les Réglages (roue en bas à gauche), section Diagnostic : elle dit ce que l'appli a trouvé (Steam,
   compte). Si « bibliothèque illisible » s'affiche : Steam a changé le format de son cache ;
-  seuls les jeux installés sont listés, il faut une mise à jour de Lanceur.
-  Dis-le sur https://github.com/Pierre-Dunand-Chatellet/Lanceur/issues
+  seuls les jeux installés sont listés, il faut une mise à jour de Vrac.
+  Dis-le sur https://github.com/Pierre-Dunand-Chatellet/Vrac/issues
 
 Limites
   Cette version Linux a été compilée et essayée sur un Linux virtuel (écran virtuel, faux

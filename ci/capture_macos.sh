@@ -1,7 +1,7 @@
 #!/bin/sh
-Lanceur.app/Contents/MacOS/lanceur > "$RUNNER_TEMP/lanceur.log" 2>&1 &
+Vrac.app/Contents/MacOS/vrac > "$RUNNER_TEMP/vrac.log" 2>&1 &
 pid=$!
 sleep 12
-if kill -0 $pid 2>/dev/null; then echo "L appli tourne toujours apres 12 s"; else echo "L APPLI S EST ARRETEE"; cat "$RUNNER_TEMP/lanceur.log"; fi
+if kill -0 $pid 2>/dev/null; then echo "L appli tourne toujours apres 12 s"; else echo "L APPLI S EST ARRETEE"; cat "$RUNNER_TEMP/vrac.log"; fi
 screencapture -x "$1" || echo "capture impossible"
 kill $pid 2>/dev/null || true

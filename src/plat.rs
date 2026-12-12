@@ -64,22 +64,37 @@ pub fn home() -> PathBuf {
 
 pub fn config_dir() -> PathBuf {
     if cfg!(windows) {
-        var_dir("APPDATA").unwrap_or_default().join("Lanceur")
+        var_dir("APPDATA").unwrap_or_default().join("Vrac")
     } else if cfg!(target_os = "macos") {
-        home().join("Library/Application Support/Lanceur")
+        home().join("Library/Application Support/Vrac")
     } else {
-        var_dir("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config")).join("Lanceur")
+        var_dir("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config")).join("Vrac")
     }
 }
 
 pub fn cache_dir() -> PathBuf {
     if cfg!(windows) {
-        var_dir("LOCALAPPDATA").unwrap_or_default().join("Lanceur")
+        var_dir("LOCALAPPDATA").unwrap_or_default().join("Vrac")
     } else if cfg!(target_os = "macos") {
-        home().join("Library/Caches/Lanceur")
+        home().join("Library/Caches/Vrac")
     } else {
-        var_dir("XDG_CACHE_HOME").unwrap_or_else(|| home().join(".cache")).join("Lanceur")
+        var_dir("XDG_CACHE_HOME").unwrap_or_else(|| home().join(".cache")).join("Vrac")
     }
+}
+
+/// L'appli s'appelait « Lanceur » jusqu'à la v0.10 : on reprend ses réglages et ses pochettes.
+pub fn reprend_lanceur() {
+    reprend(&config_dir().with_file_name("Lanceur"), &config_dir());
+    reprend(&cache_dir().with_file_name("Lanceur"), &cache_dir());
+}
+
+fn reprend(ancien: &Path, nouveau: &Path) {
+    if nouveau.exists() || !ancien.is_dir() || std::fs::rename(ancien, nouveau).is_ok() {
+        return;
+    }
+    // Dossier occupé (l'ancienne appli tourne encore) : copier au moins les réglages.
+    let _ = std::fs::create_dir_all(nouveau);
+    let _ = std::fs::copy(ancien.join("state.json"), nouveau.join("state.json"));
 }
 
 pub fn native_path(p: &Path) -> PathBuf {
@@ -300,11 +315,22 @@ pub const TROUSSEAU: &str = if cfg!(windows) {
 const CLE: &str = "steam-api-key";
 
 pub fn key_load() -> Option<String> {
-    cred::load(CLE).map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
+    cred_load(CLE).map(|k| k.trim().to_string()).filter(|k| !k.is_empty())
 }
 
 pub fn key_save(key: &str) -> bool {
-    cred::save(CLE, key)
+    cred::save("Vrac", CLE, key)
+}
+
+/// La clé enregistrée sous l'ancien nom de l'appli passe sous le nouveau.
+fn cred_load(name: &str) -> Option<String> {
+    cred::load("Vrac", name).or_else(|| {
+        let k = cred::load("Lanceur", name)?;
+        if cred::save("Vrac", name, &k) {
+            cred::save("Lanceur", name, "");
+        }
+        Some(k)
+    })
 }
 
 #[cfg(windows)]
@@ -348,12 +374,12 @@ mod cred {
         s.encode_utf16().chain(Some(0)).collect()
     }
 
-    fn cible(name: &str) -> Vec<u16> {
-        wide(&format!("Lanceur/{name}"))
+    fn cible(app: &str, name: &str) -> Vec<u16> {
+        wide(&format!("{app}/{name}"))
     }
 
-    pub fn load(name: &str) -> Option<String> {
-        let t = cible(name);
+    pub fn load(app: &str, name: &str) -> Option<String> {
+        let t = cible(app, name);
         let mut p: *mut Credential = null_mut();
         unsafe {
             if CredReadW(t.as_ptr(), GENERIQUE, 0, &mut p) == 0 || p.is_null() {
@@ -366,12 +392,12 @@ mod cred {
         }
     }
 
-    pub fn save(name: &str, key: &str) -> bool {
-        let mut t = cible(name);
+    pub fn save(app: &str, name: &str, key: &str) -> bool {
+        let mut t = cible(app, name);
         if key.is_empty() {
             return unsafe { CredDeleteW(t.as_ptr(), GENERIQUE, 0) != 0 || GetLastError() == INTROUVABLE };
         }
-        let mut user = wide("Lanceur");
+        let mut user = wide(app);
         let mut blob = key.as_bytes().to_vec();
         let c = Credential {
             flags: 0,
@@ -409,13 +435,12 @@ mod cred {
         fn CFRelease(cf: *const c_void);
     }
 
-    const SERVICE: &str = "Lanceur";
     const INTROUVABLE: i32 = -25300;
 
-    pub fn load(name: &str) -> Option<String> {
+    pub fn load(app: &str, name: &str) -> Option<String> {
         let (mut len, mut data) = (0u32, null_mut::<c_void>());
         unsafe {
-            let st = SecKeychainFindGenericPassword(null(), SERVICE.len() as u32, SERVICE.as_ptr(), name.len() as u32, name.as_ptr(), &mut len, &mut data, null_mut());
+            let st = SecKeychainFindGenericPassword(null(), app.len() as u32, app.as_ptr(), name.len() as u32, name.as_ptr(), &mut len, &mut data, null_mut());
             if st != 0 || data.is_null() {
                 return None;
             }
@@ -425,10 +450,10 @@ mod cred {
         }
     }
 
-    pub fn save(name: &str, key: &str) -> bool {
+    pub fn save(app: &str, name: &str, key: &str) -> bool {
         let mut item = null_mut::<c_void>();
         unsafe {
-            let st = SecKeychainFindGenericPassword(null(), SERVICE.len() as u32, SERVICE.as_ptr(), name.len() as u32, name.as_ptr(), null_mut(), null_mut(), &mut item);
+            let st = SecKeychainFindGenericPassword(null(), app.len() as u32, app.as_ptr(), name.len() as u32, name.as_ptr(), null_mut(), null_mut(), &mut item);
             if st == 0 && !item.is_null() {
                 let r = if key.is_empty() { SecKeychainItemDelete(item) } else { SecKeychainItemModifyAttributesAndData(item, null(), key.len() as u32, key.as_ptr() as *const c_void) };
                 CFRelease(item);
@@ -437,7 +462,7 @@ mod cred {
             if key.is_empty() {
                 return st == INTROUVABLE;
             }
-            SecKeychainAddGenericPassword(null_mut(), SERVICE.len() as u32, SERVICE.as_ptr(), name.len() as u32, name.as_ptr(), key.len() as u32, key.as_ptr() as *const c_void, null_mut()) == 0
+            SecKeychainAddGenericPassword(null_mut(), app.len() as u32, app.as_ptr(), name.len() as u32, name.as_ptr(), key.len() as u32, key.as_ptr() as *const c_void, null_mut()) == 0
         }
     }
 }
@@ -447,21 +472,19 @@ mod cred {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
-    const ATTRS: [&str; 2] = ["application", "lanceur"];
-
-    pub fn load(name: &str) -> Option<String> {
-        let out = Command::new("secret-tool").arg("lookup").args(ATTRS).args(["key", name]).stderr(Stdio::null()).output().ok()?;
+    pub fn load(app: &str, name: &str) -> Option<String> {
+        let out = Command::new("secret-tool").arg("lookup").args(["application", &app.to_lowercase(), "key", name]).stderr(Stdio::null()).output().ok()?;
         if !out.status.success() {
             return None;
         }
         super::texte(&out.stdout)
     }
 
-    pub fn save(name: &str, key: &str) -> bool {
+    pub fn save(app: &str, name: &str, key: &str) -> bool {
         if key.is_empty() {
-            return Command::new("secret-tool").arg("clear").args(ATTRS).args(["key", name]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
+            return Command::new("secret-tool").arg("clear").args(["application", &app.to_lowercase(), "key", name]).stderr(Stdio::null()).status().is_ok_and(|s| s.success());
         }
-        let Ok(mut child) = Command::new("secret-tool").args(["store", "--label=Lanceur - Steam API key"]).args(ATTRS).args(["key", name]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
+        let Ok(mut child) = Command::new("secret-tool").args(["store", "--label=Vrac - Steam API key"]).args(["application", &app.to_lowercase(), "key", name]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else {
             return false;
         };
         let ok = child.stdin.take().is_some_and(|mut i| i.write_all(key.as_bytes()).is_ok());
@@ -607,13 +630,35 @@ mod tests {
     #[test]
     #[cfg(windows)]
     fn windows_credentials() {
-        let name = "essai-lanceur";
-        assert!(super::cred::save(name, "0123456789abcdef0123456789ABCDEF"));
-        assert_eq!(super::cred::load(name).as_deref(), Some("0123456789abcdef0123456789ABCDEF"));
-        assert!(super::cred::save(name, "fedcba9876543210fedcba9876543210"));
-        assert_eq!(super::cred::load(name).as_deref(), Some("fedcba9876543210fedcba9876543210"));
-        assert!(super::cred::save(name, ""));
-        assert_eq!(super::cred::load(name), None);
-        assert!(super::cred::save(name, ""));
+        let name = "essai-vrac";
+        assert!(super::cred::save("Vrac", name, "0123456789abcdef0123456789ABCDEF"));
+        assert_eq!(super::cred::load("Vrac", name).as_deref(), Some("0123456789abcdef0123456789ABCDEF"));
+        assert!(super::cred::save("Vrac", name, "fedcba9876543210fedcba9876543210"));
+        assert_eq!(super::cred::load("Vrac", name).as_deref(), Some("fedcba9876543210fedcba9876543210"));
+        assert!(super::cred::save("Vrac", name, ""));
+        assert_eq!(super::cred::load("Vrac", name), None);
+        assert!(super::cred::save("Vrac", name, ""));
+
+        assert!(super::cred::save("Lanceur", name, "ancienne"));
+        assert_eq!(super::cred_load(name).as_deref(), Some("ancienne"), "clé de l'ancien nom perdue");
+        assert_eq!(super::cred::load("Lanceur", name), None);
+        assert_eq!(super::cred::load("Vrac", name).as_deref(), Some("ancienne"));
+        assert!(super::cred::save("Vrac", name, ""));
+    }
+
+    #[test]
+    fn reprend_les_reglages_de_lanceur() {
+        let d = std::env::temp_dir().join(format!("vrac-reprise-{}", std::process::id()));
+        let (ancien, nouveau) = (d.join("Lanceur"), d.join("Vrac"));
+        std::fs::create_dir_all(&ancien).unwrap();
+        std::fs::write(ancien.join("state.json"), "1").unwrap();
+        super::reprend(&ancien, &nouveau);
+        assert_eq!(std::fs::read_to_string(nouveau.join("state.json")).unwrap(), "1");
+        // Vrac a déjà ses réglages : un ancien dossier qui réapparaît ne les écrase pas.
+        std::fs::create_dir_all(&ancien).unwrap();
+        std::fs::write(ancien.join("state.json"), "2").unwrap();
+        super::reprend(&ancien, &nouveau);
+        assert_eq!(std::fs::read_to_string(nouveau.join("state.json")).unwrap(), "1");
+        std::fs::remove_dir_all(&d).unwrap();
     }
 }
