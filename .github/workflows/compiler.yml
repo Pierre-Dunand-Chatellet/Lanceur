@@ -94,7 +94,7 @@ jobs:
           $v = 1; [W.Spi]::Lire(0x1042, 0, [ref]$v, 0) | Out-Null
           Write-Host "Effets d'animation de Windows après : $v"
           [W.Spi]::Ecrire(0x1043, 0, [IntPtr]1, 2) | Out-Null
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
           name: windows
@@ -132,7 +132,7 @@ jobs:
           chmod +x paquet/Vrac paquet/installer.sh
           tar -C paquet -czf Vrac-linux-x86_64.tar.gz Vrac installer.sh vrac.desktop vrac.png LISEZMOI.txt
           ls -la Vrac-linux-x86_64.tar.gz
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: linux
           path: |
@@ -223,7 +223,7 @@ jobs:
           ditto -c -k --keepParent Vrac.app Vrac-macos.zip
           zip -q -j Vrac-macos.zip LISEZMOI.txt
           ls -la Vrac-macos.zip
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: macos
           path: |
