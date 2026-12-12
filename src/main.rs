@@ -1159,6 +1159,7 @@ struct App {
     fade_all: bool,
     scan_t0: f64,
     spin_stop: Option<(f32, f64)>,
+    spin_from: f32,
     bandeau: Option<String>,
     tried: HashSet<String>,
     sys_motion: u8,
@@ -1373,6 +1374,20 @@ fn draw_refresh(p: &egui::Painter, c: egui::Pos2, col: Color32) {
     draw_refresh_turned(p, c, col, 0.0);
 }
 
+const TAU: f32 = std::f32::consts::TAU;
+/// Secondes par tour de la flèche « Rescanner ».
+const TOUR: f32 = 0.7;
+/// Angle après `t` secondes de recherche : départ en douceur, puis vitesse constante.
+fn fleche_tourne(t: f32) -> f32 {
+    TAU / TOUR * if t < 0.15 { t * t / 0.3 } else { t - 0.075 }
+}
+/// Recherche finie à l'angle `a` : la flèche ralentit jusqu'à un tour complet (un au moins, même si
+/// la recherche n'a pris qu'un instant) et s'arrête droite. Rien une fois arrêtée.
+fn fleche_finit(a: f32, t: f32) -> Option<f32> {
+    let but = ((a / TAU + 0.2).ceil()).max(1.0) * TAU;
+    let duree = 2.0 * (but - a) * TOUR / TAU;
+    (t < duree).then(|| but - (but - a) * (1.0 - t / duree).powi(2))
+}
 fn draw_refresh_turned(p: &egui::Painter, c: egui::Pos2, col: Color32, rot: f32) {
     use std::f32::consts::PI;
     let rad = 8.0;
@@ -1422,11 +1437,11 @@ fn draw_play(p: &egui::Painter, c: egui::Pos2, col: Color32) {
     p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(-4.0, -6.5), c + Vec2::new(6.5, 0.0), c + Vec2::new(-4.0, 6.5)], col, egui::Stroke::NONE));
 }
 
-fn draw_download(p: &egui::Painter, c: egui::Pos2, col: Color32, a: f32) {
-    let col = col.gamma_multiply(a);
-    p.circle_filled(c, 24.0, Color32::from_black_alpha((190.0 * a) as u8));
-    p.circle_stroke(c, 24.0, egui::Stroke::new(2.0, col));
-    let s = egui::Stroke::new(3.0, col);
+/// Blanc et noir comme le bouton Jouer : lisible sur toute pochette, quelle que soit la couleur choisie.
+fn draw_download(p: &egui::Painter, c: egui::Pos2, a: f32) {
+    p.circle_filled(c, 28.0, Color32::from_black_alpha((90.0 * a) as u8));
+    p.circle_filled(c, 25.0, Color32::WHITE.gamma_multiply(a));
+    let s = egui::Stroke::new(3.0, FOND.gamma_multiply(a));
     p.line_segment([c + Vec2::new(0.0, -10.0), c + Vec2::new(0.0, 7.0)], s);
     p.line_segment([c + Vec2::new(-8.0, 0.0), c + Vec2::new(0.0, 8.0)], s);
     p.line_segment([c + Vec2::new(8.0, 0.0), c + Vec2::new(0.0, 8.0)], s);
@@ -1709,6 +1724,7 @@ impl App {
             fade_all: false,
             scan_t0: 0.0,
             spin_stop: None,
+            spin_from: 0.0,
             bandeau: None,
             tried: HashSet::new(),
             sys_motion,
@@ -1759,8 +1775,11 @@ impl App {
             let _ = tx.send(scan_all(&custom));
             ctx2.request_repaint();
         });
+        // Relancée en plein tour, la flèche repart d'où elle est.
+        let now = ctx.input(|i| i.time);
+        self.spin_from = self.spin(ctx, now).unwrap_or(0.0) % TAU;
+        self.scan_t0 = now;
         self.scan_rx = Some(rx);
-        self.scan_t0 = ctx.input(|i| i.time);
         self.restart_friends(ctx);
     }
 
@@ -1805,26 +1824,20 @@ impl App {
         a
     }
 
-    fn spin(&self, ctx: &egui::Context, now: f64) -> (f32, f32) {
+    /// Angle de la flèche « Rescanner », ou rien si elle est au repos.
+    fn spin(&self, ctx: &egui::Context, now: f64) -> Option<f32> {
         if !moves() {
-            return (0.0, 1.0);
+            return None;
         }
-        if self.scan_rx.is_some() {
-            let e = (now - self.scan_t0 - 0.3) as f32;
-            if e <= 0.0 {
-                ctx.request_repaint_after(std::time::Duration::from_secs_f32(0.3));
-                return (0.0, 1.0);
-            }
+        let angle = if self.scan_rx.is_some() {
+            Some(self.spin_from + fleche_tourne((now - self.scan_t0) as f32))
+        } else {
+            self.spin_stop.and_then(|(a, t0)| fleche_finit(a, (now - t0) as f32))
+        };
+        if angle.is_some() {
             ctx.request_repaint();
-            let ramp = e.min(0.25) / 0.25;
-            let turn = std::f32::consts::TAU / 0.9;
-            let angle = if e < 0.25 { turn * e * ramp / 2.0 } else { turn * (e - 0.125) };
-            return (angle, 0.0);
         }
-        match self.spin_stop {
-            Some((angle, t0)) if angle != 0.0 => (angle, since(ctx, t0, 0.2)),
-            _ => (0.0, 1.0),
-        }
+        angle
     }
 
     fn forget(&mut self, key: &str) {
@@ -1971,7 +1984,7 @@ impl App {
         if !g.installed {
             p.rect_filled(cover, r, Color32::from_black_alpha((130.0 - 40.0 * hover) as u8));
             if hover > 0.0 {
-                draw_download(p, cover.center(), accent, hover);
+                draw_download(p, cover.center(), hover);
             }
         }
         let star_a = if fav { 1.0 } else { hover };
@@ -2526,7 +2539,7 @@ impl App {
         } else {
             format!("Le fond de la fenêtre est transparent{} : le curseur règle à quel point.", if cfg!(windows) { " (le flou demande Windows 11)" } else { "" })
         };
-        ui.label(RichText::new(format!("{fond_txt} Douces : glissements et fondus de 0,1 à 0,26 s. Réduites : fondus seulement, rien ne bouge. Aucune : tout change d'un coup. Ce qui se fait au clavier n'est jamais animé. « Comme {} » suit {}.", plat::OS, plat::REGLAGE_ANIMATIONS)).size(12.5).color(gray));
+        ui.label(RichText::new(format!("{fond_txt} Douces : glissements et fondus de 0,1 à 0,26 s. Réduites : fondus seulement, rien ne bouge. Aucune : tout change d'un coup. Au clavier, seule la flèche de F5 est animée. « Comme {} » suit {}.", plat::OS, plat::REGLAGE_ANIMATIONS)).size(12.5).color(gray));
 
         title(ui, "Jeux");
         ui.horizontal(|ui| {
@@ -2706,7 +2719,7 @@ impl eframe::App for App {
         if let Some(games) = self.scan_rx.as_ref().and_then(|r| r.try_recv().ok()) {
             self.games = games;
             self.diag = setup_lines();
-            self.spin_stop = Some((self.spin(ctx, time).0, time));
+            self.spin_stop = self.spin(ctx, time).map(|a| (a, time));
             self.scan_rx = None;
             let ids: HashSet<String> = self.games.iter().map(|g| g.id.clone()).collect();
             let keep = |k: &String| k.starts_with("ava:") || ids.contains(k.split_once(':').filter(|(p, _)| *p == "hero" || *p == "logo").map_or(k.as_str(), |(_, r)| r));
@@ -2800,12 +2813,9 @@ impl eframe::App for App {
                 }
                 if let Some((r, h)) = refresh {
                     let col = mix(DOUX, Color32::WHITE, h);
-                    let (angle, a) = self.spin(ui.ctx(), time);
-                    if a < 1.0 {
-                        draw_refresh_turned(&ui.painter().clone().with_clip_rect(r), r.center(), col.gamma_multiply(1.0 - a), angle);
-                    }
-                    if a > 0.0 {
-                        draw_refresh(ui.painter(), r.center(), col.gamma_multiply(a));
+                    match self.spin(ui.ctx(), time) {
+                        Some(angle) => draw_refresh_turned(&ui.painter().clone().with_clip_rect(r), r.center(), col, angle),
+                        None => draw_refresh(ui.painter(), r.center(), col),
                     }
                 }
             });
@@ -3354,6 +3364,21 @@ mod tests {
         assert_eq!(days_between(minuit + 1800, minuit - 1800, 3600), 0, "à UTC+1, 23 h 30 et 0 h 30 UTC sont le même jour");
         assert_eq!(days_between(minuit, minuit + 5, 0), 0, "horloge en retard : jamais négatif");
         assert!((-14 * 3600..=14 * 3600).contains(&plat::local_offset()));
+    }
+
+    #[test]
+    fn fleche_rescanner() {
+        for scan in [0.0, 0.05, 0.4, 0.62, 3.0] {
+            let a = fleche_tourne(scan);
+            let (mut avant, mut t) = (a, 0.0);
+            while let Some(x) = fleche_finit(a, t) {
+                assert!(x >= avant - 1e-3, "la flèche recule");
+                (avant, t) = (x, t + 0.005);
+            }
+            let tours = avant / TAU;
+            assert!(tours > 0.99 && (tours - tours.round()).abs() < 0.01, "arrêt de travers après {scan} s : {tours} tour(s)");
+            assert!(t < 1.8, "trop long à s'arrêter : {t} s");
+        }
     }
 
     #[test]
